@@ -350,6 +350,7 @@ public:
 
 	[[nodiscard]] const style::SettingsButton &st() const;
 	[[nodiscard]] int fullTextWidth() const;
+	[[nodiscard]] QPainterPath expressivePlaquePath() const;
 
 	void finishAnimating();
 

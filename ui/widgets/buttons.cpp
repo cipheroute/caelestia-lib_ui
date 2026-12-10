@@ -2040,6 +2040,25 @@ int SettingsButton::fullTextWidth() const {
 	return _text.maxWidth();
 }
 
+QPainterPath SettingsButton::expressivePlaquePath() const {
+	if (ShouldPaintExpressiveRowPill(*this)) {
+		const auto effectiveOver = isOver() && !isDisabled();
+		const auto hoverVal = std::clamp(
+			_a_morphHover.value(effectiveOver ? 1. : 0.),
+			-0.15,
+			1.15);
+		const auto pressVal = std::clamp(
+			_a_morphPress.value((isDown() && !isDisabled()) ? 1. : 0.),
+			-0.15,
+			1.15);
+		return ExpressiveRowPlaquePath(*this, hoverVal, pressVal);
+	}
+	if (const auto splitOwner = FindSplitToggleOwner(*this)) {
+		return ExpressiveSplitTogglePlaquePath(*this, *splitOwner);
+	}
+	return {};
+}
+
 void SettingsButton::paintEvent(QPaintEvent *e) {
 	Painter p(this);
 
