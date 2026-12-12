@@ -23,6 +23,7 @@
 #include "ui/emoji_config.h"
 #include "ui/ui_utility.h"
 #include "ui/effects/animation_value.h"
+#include "ui/effects/animations.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
 #include "ui/integration.h"
@@ -33,6 +34,7 @@
 #include <QtCore/QtMath>
 #include <QtCore/QMimeData>
 #include <QtCore/QRegularExpression>
+#include <QtGui/QAbstractTextDocumentLayout>
 #include <QtGui/QClipboard>
 #include <QtGui/QTextBlock>
 #include <QtGui/QTextDocumentFragment>
@@ -83,6 +85,692 @@ const auto kHardLine = QChar::ParagraphSeparator;
 // We need unique tags otherwise same custom emoji would join in a single
 // QTextCharFormat with the same properties, including kCustomEmojiText.
 auto GlobalCustomEmojiCounter = 0;
+
+class InputTextMotion final {
+public:
+	InputTextMotion(
+		not_null<InputField*> field,
+		not_null<QTextEdit*> inner,
+		const style::InputField &st);
+	~InputTextMotion();
+
+	void setFocused(bool focused);
+	void setWindowActive(bool active);
+	void markUserInput();
+	void syncCaret(bool snap);
+	void onSelectionChanged();
+	void captureBeforeKey(not_null<QKeyEvent*> e);
+	void onDocumentChanged(int position, int charsRemoved, int charsAdded);
+	void paint(not_null<QPaintEvent*> e);
+
+private:
+	struct LineFragment {
+		QRectF rect;
+		QString text;
+		QFont font;
+		int captureScrollX = 0;
+		int captureScrollY = 0;
+	};
+	struct InsertPulse {
+		std::vector<QRectF> rects;
+		crl::time startMs = 0;
+		float64 durationMs = 160.;
+		bool isPaste = false;
+	};
+	struct DeleteGhost {
+		QRectF rect;
+		QString text;
+		QFont font;
+		int captureScrollX = 0;
+		int captureScrollY = 0;
+		crl::time startMs = 0;
+		float64 durationMs = 175.;
+		bool isBulk = false;
+	};
+	struct SelectionPulse {
+		std::vector<QRectF> rects;
+		crl::time startMs = 0;
+		float64 durationMs = 220.;
+	};
+	struct PendingDelete {
+		std::vector<LineFragment> fragments;
+		crl::time captureMs = 0;
+		bool isBulk = false;
+	};
+
+	bool onTick(crl::time now);
+	void ensureAnimating();
+	void updateCursorWidth();
+	[[nodiscard]] QRectF currentCaretRect() const;
+	[[nodiscard]] QRect caretDirtyRect() const;
+	[[nodiscard]] std::vector<QRectF> collectRangeRects(
+		int from,
+		int till,
+		int maxLines) const;
+	[[nodiscard]] std::vector<LineFragment> collectRangeFragments(
+		int from,
+		int till,
+		int maxLines) const;
+
+	const not_null<InputField*> _field;
+	const not_null<QTextEdit*> _inner;
+	const style::InputField &_st;
+	Ui::Animations::Basic _animation;
+
+	QRectF _caretCur;
+	QRectF _caretTarget;
+	QRectF _caretLastPaint;
+	crl::time _lastTickMs = 0;
+	crl::time _caretMoveMs = 0;
+	crl::time _caretTapMs = 0;
+	crl::time _lastUserInputMs = 0;
+	int _lastSelStart = 0;
+	int _lastSelEnd = 0;
+	bool _caretValid = false;
+	bool _focused = false;
+	bool _windowActive = true;
+
+	PendingDelete _pendingDelete;
+	std::vector<InsertPulse> _insertPulses;
+	std::vector<DeleteGhost> _deleteGhosts;
+	std::vector<SelectionPulse> _selectionPulses;
+
+};
+
+[[nodiscard]] base::flat_map<const InputField*, InputTextMotion*> &TextMotionMap() {
+	static base::flat_map<const InputField*, InputTextMotion*> map;
+	return map;
+}
+
+[[nodiscard]] InputTextMotion *FindTextMotion(const InputField *field) {
+	const auto &map = TextMotionMap();
+	const auto i = map.find(field);
+	return (i != end(map)) ? i->second : nullptr;
+}
+
+void InitTextMotion(
+		not_null<InputField*> field,
+		not_null<QTextEdit*> inner,
+		const style::InputField &st) {
+	const auto motion = field->lifetime().make_state<InputTextMotion>(
+		field,
+		inner,
+		st);
+	TextMotionMap().emplace(field.get(), motion);
+}
+
+InputTextMotion::InputTextMotion(
+	not_null<InputField*> field,
+	not_null<QTextEdit*> inner,
+	const style::InputField &st)
+: _field(field)
+, _inner(inner)
+, _st(st)
+, _animation([=](crl::time now) { return onTick(now); }) {
+	updateCursorWidth();
+	syncCaret(true);
+}
+
+InputTextMotion::~InputTextMotion() {
+	TextMotionMap().remove(_field.get());
+}
+
+void InputTextMotion::updateCursorWidth() {
+	const auto wanted = anim::ExpressiveEnabled() ? 0 : 1;
+	if (_inner->cursorWidth() != wanted) {
+		_inner->setCursorWidth(wanted);
+	}
+}
+
+void InputTextMotion::setFocused(bool focused) {
+	if (_focused == focused) {
+		return;
+	}
+	_focused = focused;
+	updateCursorWidth();
+	if (_focused) {
+		_caretMoveMs = crl::now();
+		syncCaret(true);
+		ensureAnimating();
+	}
+	_inner->viewport()->update();
+}
+
+void InputTextMotion::setWindowActive(bool active) {
+	if (_windowActive == active) {
+		return;
+	}
+	_windowActive = active;
+	if (_windowActive && _focused) {
+		_caretMoveMs = crl::now();
+		ensureAnimating();
+	}
+	_inner->viewport()->update();
+}
+
+void InputTextMotion::markUserInput() {
+	_lastUserInputMs = crl::now();
+}
+
+QRectF InputTextMotion::currentCaretRect() const {
+	auto r = QRectF(_inner->cursorRect());
+	if (r.height() <= 1.) {
+		r.setHeight(float64(_st.style.font->height));
+	}
+	r.setWidth(std::max(1.5, float64(style::ConvertScaleExact(2.0))));
+	return r;
+}
+
+QRect InputTextMotion::caretDirtyRect() const {
+	const auto padX = style::ConvertScale(14);
+	const auto padY = style::ConvertScale(6);
+	return _caretCur.united(_caretTarget).united(_caretLastPaint)
+		.toAlignedRect()
+		.adjusted(-padX, -padY, padX, padY)
+		.intersected(_inner->viewport()->rect());
+}
+
+void InputTextMotion::syncCaret(bool snap) {
+	updateCursorWidth();
+	if (!anim::ExpressiveEnabled()) {
+		return;
+	}
+	const auto next = currentCaretRect();
+	if (!_caretValid || snap) {
+		_caretCur = next;
+		_caretTarget = next;
+		_caretValid = true;
+	} else if (next != _caretTarget) {
+		_caretTarget = next;
+		_caretMoveMs = crl::now();
+		ensureAnimating();
+	}
+}
+
+void InputTextMotion::ensureAnimating() {
+	if (!_animation.animating()) {
+		_lastTickMs = 0;
+		_animation.start();
+	}
+}
+
+std::vector<QRectF> InputTextMotion::collectRangeRects(
+		int from,
+		int till,
+		int maxLines) const {
+	auto result = std::vector<QRectF>();
+	if (from >= till || maxLines <= 0) {
+		return result;
+	}
+	const auto document = _inner->document();
+	const auto docLayout = document ? document->documentLayout() : nullptr;
+	if (!docLayout) {
+		return result;
+	}
+	const auto shift = QPointF(
+		-_inner->horizontalScrollBar()->value(),
+		-_inner->verticalScrollBar()->value());
+	const auto vpRect = QRectF(_inner->viewport()->rect());
+	for (auto block = document->findBlock(from);
+		block.isValid() && block.position() < till;
+		block = block.next()) {
+		const auto layout = block.layout();
+		if (!layout) {
+			continue;
+		}
+		const auto blockPos = block.position();
+		const auto blockOrigin = docLayout->blockBoundingRect(block).topLeft() + shift;
+		for (auto i = 0, lines = layout->lineCount(); i != lines; ++i) {
+			const auto line = layout->lineAt(i);
+			if (!line.isValid()) {
+				continue;
+			}
+			const auto lineStart = blockPos + line.textStart();
+			const auto lineEnd = lineStart + line.textLength();
+			const auto segStart = std::max(from, lineStart);
+			const auto segEnd = std::min(till, lineEnd);
+			if (segStart >= segEnd) {
+				continue;
+			}
+			const auto x1 = line.cursorToX(segStart - blockPos);
+			const auto x2 = line.cursorToX(segEnd - blockPos);
+			const auto left = std::min(x1, x2);
+			const auto w = std::max(float64(style::ConvertScale(6)), std::abs(x2 - x1));
+			const auto rect = QRectF(
+				blockOrigin.x() + left,
+				blockOrigin.y() + line.y(),
+				w,
+				std::max(1., line.height()));
+			if (rect.intersects(vpRect)) {
+				result.push_back(rect);
+				if (int(result.size()) >= maxLines) {
+					return result;
+				}
+			}
+		}
+	}
+	return result;
+}
+
+std::vector<InputTextMotion::LineFragment> InputTextMotion::collectRangeFragments(
+		int from,
+		int till,
+		int maxLines) const {
+	auto result = std::vector<LineFragment>();
+	if (from >= till || maxLines <= 0) {
+		return result;
+	}
+	const auto document = _inner->document();
+	const auto docLayout = document ? document->documentLayout() : nullptr;
+	if (!docLayout) {
+		return result;
+	}
+	const auto scrollX = _inner->horizontalScrollBar()->value();
+	const auto scrollY = _inner->verticalScrollBar()->value();
+	const auto shift = QPointF(
+		-scrollX,
+		-scrollY);
+	const auto vpRect = QRectF(_inner->viewport()->rect());
+	for (auto block = document->findBlock(from);
+		block.isValid() && block.position() < till;
+		block = block.next()) {
+		const auto layout = block.layout();
+		if (!layout) {
+			continue;
+		}
+		const auto blockPos = block.position();
+		const auto blockText = block.text();
+		const auto blockOrigin = docLayout->blockBoundingRect(block).topLeft() + shift;
+		const auto font = block.charFormat().font().family().isEmpty()
+			? _st.style.font->f
+			: block.charFormat().font();
+		for (auto i = 0, lines = layout->lineCount(); i != lines; ++i) {
+			const auto line = layout->lineAt(i);
+			if (!line.isValid()) {
+				continue;
+			}
+			const auto lineStart = blockPos + line.textStart();
+			const auto lineEnd = lineStart + line.textLength();
+			const auto segStart = std::max(from, lineStart);
+			const auto segEnd = std::min(till, lineEnd);
+			if (segStart >= segEnd) {
+				continue;
+			}
+			auto text = blockText.mid(
+				segStart - blockPos,
+				std::min(180, segEnd - segStart));
+			text.remove(kObjectReplacementCh);
+			text.remove(QChar::LineSeparator);
+			text.remove(QChar::ParagraphSeparator);
+			if (text.isEmpty()) {
+				continue;
+			}
+			const auto x1 = line.cursorToX(segStart - blockPos);
+			const auto x2 = line.cursorToX(segEnd - blockPos);
+			const auto left = std::min(x1, x2);
+			const auto w = std::max(1., std::abs(x2 - x1));
+			const auto rect = QRectF(
+				blockOrigin.x() + left,
+				blockOrigin.y() + line.y(),
+				w,
+				std::max(1., line.height()));
+			if (rect.intersects(vpRect)) {
+				result.push_back({ rect, std::move(text), font, scrollX, scrollY });
+				if (int(result.size()) >= maxLines) {
+					return result;
+				}
+			}
+		}
+	}
+	return result;
+}
+
+void InputTextMotion::onSelectionChanged() {
+	if (!anim::ExpressiveEnabled() || !_focused) {
+		return;
+	}
+	const auto cursor = _inner->textCursor();
+	const auto start = cursor.selectionStart();
+	const auto end = cursor.selectionEnd();
+	const auto len = end - start;
+	const auto prevLen = _lastSelEnd - _lastSelStart;
+	if (len >= 4 && (start != _lastSelStart || end != _lastSelEnd) && (len - prevLen >= 4)) {
+		auto rects = collectRangeRects(start, end, 8);
+		if (!rects.empty()) {
+			if (_selectionPulses.size() >= 8) {
+				_selectionPulses.erase(_selectionPulses.begin());
+			}
+			_selectionPulses.push_back({ std::move(rects), crl::now(), 220. });
+			ensureAnimating();
+			_inner->viewport()->update();
+		}
+	}
+	_lastSelStart = start;
+	_lastSelEnd = end;
+	syncCaret(false);
+}
+
+void InputTextMotion::captureBeforeKey(not_null<QKeyEvent*> e) {
+	if (!anim::ExpressiveEnabled() || !_focused || _inner->isReadOnly()) {
+		return;
+	}
+	const auto key = e->key();
+	const auto cursor = _inner->textCursor();
+	const auto doc = _inner->document();
+	const auto docLen = std::max(0, doc->characterCount() - 1);
+	auto delStart = 0;
+	auto delEnd = 0;
+	if (cursor.hasSelection()) {
+		const auto isCut = (e == QKeySequence::Cut);
+		const auto isDel = (key == Qt::Key_Backspace || key == Qt::Key_Delete);
+		const auto isPrintable = !e->text().isEmpty()
+			&& !(e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
+			&& key != Qt::Key_Escape;
+		if (!isCut && !isDel && !isPrintable) {
+			return;
+		}
+		delStart = cursor.selectionStart();
+		delEnd = cursor.selectionEnd();
+	} else if (key == Qt::Key_Backspace) {
+		const auto pos = cursor.position();
+		if (pos <= 0) {
+			return;
+		}
+		if (e->modifiers() & Qt::ControlModifier) {
+			auto probe = cursor;
+			probe.movePosition(QTextCursor::PreviousWord, QTextCursor::KeepAnchor);
+			delStart = probe.selectionStart();
+			delEnd = probe.selectionEnd();
+		} else {
+			delStart = pos - 1;
+			delEnd = pos;
+		}
+	} else if (key == Qt::Key_Delete) {
+		const auto pos = cursor.position();
+		if (pos >= docLen) {
+			return;
+		}
+		if (e->modifiers() & Qt::ControlModifier) {
+			auto probe = cursor;
+			probe.movePosition(QTextCursor::NextWord, QTextCursor::KeepAnchor);
+			delStart = probe.selectionStart();
+			delEnd = probe.selectionEnd();
+		} else {
+			delStart = pos;
+			delEnd = pos + 1;
+		}
+	} else {
+		return;
+	}
+	if (delStart >= delEnd) {
+		return;
+	}
+	auto fragments = collectRangeFragments(delStart, delEnd, 8);
+	if (fragments.empty()) {
+		return;
+	}
+	_pendingDelete = {
+		std::move(fragments),
+		crl::now(),
+		((delEnd - delStart) >= 4) || cursor.hasSelection(),
+	};
+}
+
+void InputTextMotion::onDocumentChanged(
+		int position,
+		int charsRemoved,
+		int charsAdded) {
+	updateCursorWidth();
+	if (!anim::ExpressiveEnabled()) {
+		return;
+	}
+	const auto now = crl::now();
+	if (charsRemoved > 0
+		&& !_pendingDelete.fragments.empty()
+		&& (now - _pendingDelete.captureMs) < 120) {
+		for (auto &frag : _pendingDelete.fragments) {
+			if (_deleteGhosts.size() >= 24) {
+				_deleteGhosts.erase(_deleteGhosts.begin());
+			}
+			_deleteGhosts.push_back({
+				frag.rect,
+				std::move(frag.text),
+				frag.font,
+				frag.captureScrollX,
+				frag.captureScrollY,
+				now,
+				_pendingDelete.isBulk ? 240. : 175.,
+				_pendingDelete.isBulk,
+			});
+		}
+		_pendingDelete.fragments.clear();
+		ensureAnimating();
+	}
+	if (_focused && charsAdded > 0 && (now - _lastUserInputMs) < 250) {
+		auto rects = collectRangeRects(position, position + charsAdded, 6);
+		if (!rects.empty()) {
+			if (_insertPulses.size() >= 12) {
+				_insertPulses.erase(_insertPulses.begin());
+			}
+			const auto isPaste = (charsAdded > 4);
+			_insertPulses.push_back({
+				std::move(rects),
+				now,
+				isPaste ? 260. : 160.,
+				isPaste,
+			});
+			if (!isPaste) {
+				_caretTapMs = now;
+			}
+			ensureAnimating();
+		}
+	}
+	syncCaret(false);
+}
+
+bool InputTextMotion::onTick(crl::time now) {
+	if (!anim::ExpressiveEnabled()) {
+		_insertPulses.clear();
+		_deleteGhosts.clear();
+		_selectionPulses.clear();
+		updateCursorWidth();
+		return false;
+	}
+	const auto dt = _lastTickMs ? std::clamp(float64(now - _lastTickMs), 1., 50.) : 16.;
+	_lastTickMs = now;
+
+	const auto prune = [now](auto &vec) {
+		vec.erase(
+			std::remove_if(vec.begin(), vec.end(), [now](const auto &item) {
+				return float64(now - item.startMs) >= item.durationMs;
+			}),
+			vec.end());
+	};
+	prune(_insertPulses);
+	prune(_deleteGhosts);
+	prune(_selectionPulses);
+
+	const auto hasEffects = !_insertPulses.empty()
+		|| !_deleteGhosts.empty()
+		|| !_selectionPulses.empty();
+	const auto caretActive = _focused
+		&& _windowActive
+		&& _field->isVisible()
+		&& !_inner->isReadOnly()
+		&& !_inner->textCursor().hasSelection();
+
+	auto caretGliding = false;
+	if (_caretValid && caretActive) {
+		const auto dx = _caretTarget.x() - _caretCur.x();
+		const auto dy = _caretTarget.y() - _caretCur.y();
+		const auto dh = _caretTarget.height() - _caretCur.height();
+		if (std::abs(dx) < 0.15 && std::abs(dy) < 0.15 && std::abs(dh) < 0.15) {
+			_caretCur = _caretTarget;
+		} else {
+			const auto factor = 1.0 - std::exp(-dt / 26.0);
+			_caretCur = QRectF(
+				_caretCur.x() + dx * factor,
+				_caretCur.y() + dy * factor,
+				_caretTarget.width(),
+				_caretCur.height() + dh * factor);
+			caretGliding = true;
+		}
+	}
+
+	if (!hasEffects && !caretActive) {
+		return false;
+	}
+	if (hasEffects) {
+		_inner->viewport()->update();
+	} else {
+		_inner->viewport()->update(caretDirtyRect());
+	}
+	return hasEffects || caretActive || caretGliding;
+}
+
+void InputTextMotion::paint(not_null<QPaintEvent*> e) {
+	if (!anim::ExpressiveEnabled()) {
+		return;
+	}
+	const auto now = crl::now();
+	const auto accent = st::windowActiveTextFg->c;
+	const auto curScrollX = _inner->horizontalScrollBar()->value();
+	const auto curScrollY = _inner->verticalScrollBar()->value();
+
+	const auto hasGhosts = !_deleteGhosts.empty();
+	const auto hasPulses = !_insertPulses.empty() || !_selectionPulses.empty();
+	const auto caretVisible = _caretValid
+		&& _focused
+		&& _windowActive
+		&& !_inner->isReadOnly()
+		&& !_inner->textCursor().hasSelection();
+	if (!hasGhosts && !hasPulses && !caretVisible) {
+		return;
+	}
+
+	auto p = QPainter(_inner->viewport());
+	p.setRenderHint(QPainter::Antialiasing, true);
+
+	for (const auto &pulse : _selectionPulses) {
+		const auto t = std::clamp(float64(now - pulse.startMs) / pulse.durationMs, 0., 1.);
+		const auto ease = anim::easeOutCubic(1., t);
+		const auto alpha = 0.18 * (1. - ease);
+		if (alpha <= 0.004) {
+			continue;
+		}
+		auto fill = accent;
+		fill.setAlphaF(alpha);
+		p.setPen(Qt::NoPen);
+		p.setBrush(fill);
+		for (const auto &r : pulse.rects) {
+			const auto sweepW = r.width() * (0.25 + 0.75 * ease);
+			const auto pill = QRectF(r.x(), r.y() + 1., sweepW, std::max(2., r.height() - 2.));
+			const auto rad = std::min(float64(style::ConvertScale(6)), pill.height() / 2.);
+			p.drawRoundedRect(pill, rad, rad);
+		}
+	}
+
+	for (const auto &pulse : _insertPulses) {
+		const auto t = std::clamp(float64(now - pulse.startMs) / pulse.durationMs, 0., 1.);
+		const auto ease = anim::easeOutCubic(1., t);
+		const auto peak = pulse.isPaste ? 0.22 : 0.20;
+		const auto alpha = peak * (1. - ease);
+		if (alpha <= 0.004) {
+			continue;
+		}
+		auto fill = accent;
+		fill.setAlphaF(alpha);
+		p.setPen(Qt::NoPen);
+		p.setBrush(fill);
+		for (const auto &r : pulse.rects) {
+			const auto pill = pulse.isPaste
+				? QRectF(r.x(), r.y() + 1., r.width() * (0.2 + 0.8 * ease), std::max(2., r.height() - 2.))
+				: r.adjusted(-style::ConvertScale(2) * ease, 0., style::ConvertScale(2) * ease, 0.);
+			const auto rad = std::min(float64(style::ConvertScale(5)), pill.height() / 2.);
+			p.drawRoundedRect(pill, rad, rad);
+		}
+	}
+
+	for (const auto &ghost : _deleteGhosts) {
+		const auto t = std::clamp(float64(now - ghost.startMs) / ghost.durationMs, 0., 1.);
+		const auto ease = ghost.isBulk
+			? anim::transition(anim::emphasizedDecelerate)(1., t)
+			: anim::easeOutCubic(1., t);
+		const auto alpha = std::pow(std::max(0., 1. - ease), 1.35) * 0.92;
+		if (alpha <= 0.004) {
+			continue;
+		}
+		const auto scrollDeltaX = float64(ghost.captureScrollX - curScrollX);
+		const auto scrollDeltaY = float64(ghost.captureScrollY - curScrollY);
+		const auto rect = ghost.rect.translated(scrollDeltaX, scrollDeltaY);
+
+		if (ghost.isBulk) {
+			auto wash = accent;
+			wash.setAlphaF(0.12 * (1. - ease));
+			p.setPen(Qt::NoPen);
+			p.setBrush(wash);
+			const auto rad = std::min(float64(style::ConvertScale(6)), rect.height() / 2.);
+			p.drawRoundedRect(rect.adjusted(-2., 1., 2., -1.), rad, rad);
+		}
+
+		const auto scale = ghost.isBulk ? (1.0 - 0.07 * ease) : (1.0 - 0.42 * ease);
+		const auto dx = ghost.isBulk ? 0. : (-float64(style::ConvertScale(2)) * ease);
+		const auto dy = ghost.isBulk
+			? (-float64(style::ConvertScale(5)) * ease)
+			: (-float64(style::ConvertScale(6)) * ease);
+		const auto center = rect.center() + QPointF(dx, dy);
+
+		auto textColor = _st.textFg->c;
+		textColor.setAlphaF(textColor.alphaF() * alpha);
+		p.save();
+		p.translate(center);
+		p.scale(scale, scale);
+		p.setFont(ghost.font);
+		p.setPen(textColor);
+		const auto drawRect = QRectF(
+			-rect.width() / 2.,
+			-rect.height() / 2.,
+			rect.width() + 4.,
+			rect.height());
+		p.drawText(drawRect, Qt::AlignLeft | Qt::AlignVCenter, ghost.text);
+		p.restore();
+	}
+
+	if (caretVisible) {
+		const auto sinceMove = float64(std::max<crl::time>(0, now - _caretMoveMs));
+		auto alpha = 1.0;
+		if (sinceMove > 460.0) {
+			const auto phase = std::fmod(sinceMove - 460.0, 1050.0) / 1050.0;
+			alpha = 0.25 + 0.75 * (0.5 + 0.5 * std::cos(phase * 2.0 * M_PI));
+		}
+		const auto tapT = std::clamp(float64(now - _caretTapMs) / 110.0, 0., 1.);
+		const auto tapScale = (tapT < 1.0)
+			? (1.0 + 0.14 * std::sin(tapT * M_PI))
+			: 1.0;
+		const auto h = _caretCur.height() * tapScale;
+		const auto cy = _caretCur.center().y();
+		const auto stretch = std::clamp(
+			std::abs(_caretTarget.x() - _caretCur.x()) * 0.16,
+			0.,
+			float64(style::ConvertScale(8)));
+		const auto left = (_caretTarget.x() >= _caretCur.x())
+			? _caretCur.x()
+			: (_caretCur.x() - stretch);
+		const auto caretRect = QRectF(
+			left,
+			cy - h / 2.,
+			_caretCur.width() + stretch,
+			h);
+		_caretLastPaint = caretRect;
+
+		auto caretColor = accent;
+		caretColor.setAlphaF(alpha);
+		p.setPen(Qt::NoPen);
+		p.setBrush(caretColor);
+		const auto rad = std::min(caretRect.width(), caretRect.height()) / 2.;
+		p.drawRoundedRect(caretRect, rad, rad);
+	}
+}
 
 class InputDocument : public QTextDocument {
 public:
@@ -2068,12 +2756,18 @@ InputField::InputField(
 				cursor.selectionEnd(),
 			});
 		}
+		if (const auto motion = FindTextMotion(this)) {
+			motion->syncCaret(false);
+		}
 	}, lifetime());
 	base::qt_signal_producer(
 		_inner.get(),
 		&Inner::selectionChanged
-	) | rpl::on_next([] {
+	) | rpl::on_next([=] {
 		Integration::Instance().textActionsUpdated();
+		if (const auto motion = FindTextMotion(this)) {
+			motion->onSelectionChanged();
+		}
 	}, lifetime());
 	base::qt_signal_producer(
 		&_pasteShortcut,
@@ -2100,6 +2794,14 @@ InputField::InputField(
 	startBorderAnimation();
 	startPlaceholderAnimation();
 	finishAnimating();
+
+	InitTextMotion(this, _inner.get(), _st);
+	windowActiveValue(
+	) | rpl::on_next([=](bool active) {
+		if (const auto motion = FindTextMotion(this)) {
+			motion->setWindowActive(active);
+		}
+	}, lifetime());
 }
 
 std::vector<InputField::MarkdownAction> InputField::MarkdownActions() {
@@ -2414,6 +3116,9 @@ void InputField::paintEventInner(QPaintEvent *e) {
 #ifndef QT_SPELLCHECK_UNDERLINE_FROM_CHROME
 	paintMisspelled(e);
 #endif // !QT_SPELLCHECK_UNDERLINE_FROM_CHROME
+	if (const auto motion = FindTextMotion(this)) {
+		motion->paint(e);
+	}
 }
 
 #ifndef QT_SPELLCHECK_UNDERLINE_FROM_CHROME
@@ -3434,6 +4139,9 @@ void InputField::setFocused(bool focused) {
 		_a_focused.start([this] { update(); }, _focused ? 0. : 1., _focused ? 1. : 0., _st.duration);
 		startPlaceholderAnimation();
 		startBorderAnimation();
+		if (const auto motion = FindTextMotion(this)) {
+			motion->setFocused(focused);
+		}
 	}
 }
 
@@ -4178,6 +4886,9 @@ void InputField::documentContentsChanged(
 	}
 
 	handleContentsChanged();
+	if (const auto motion = FindTextMotion(this)) {
+		motion->onDocumentChanged(position, charsRemoved, charsAdded);
+	}
 	if (publish) {
 		_documentContentsChanges.fire({ position, charsRemoved, charsAdded });
 	}
@@ -4748,6 +5459,10 @@ void InputField::keyPressEventInner(QKeyEvent *e) {
 		if (changeModifiers) {
 			e->setModifiers(changedModifiers);
 		}
+		if (const auto motion = FindTextMotion(this)) {
+			motion->markUserInput();
+			motion->captureBeforeKey(e);
+		}
 
 		const auto undoRedo = (e == QKeySequence::Undo)
 			|| (e == QKeySequence::Redo);
@@ -5067,6 +5782,9 @@ void InputField::editMarkdownDate(EditLinkSelection selection) {
 }
 
 void InputField::inputMethodEventInner(QInputMethodEvent *e) {
+	if (const auto motion = FindTextMotion(this)) {
+		motion->markUserInput();
+	}
 	const auto preedit = e->preeditString();
 	if (_lastPreEditText != preedit) {
 		_lastPreEditText = preedit;
@@ -6303,6 +7021,9 @@ bool InputField::canInsertFromMimeDataInner(const QMimeData *source) const {
 void InputField::insertFromMimeDataInner(const QMimeData *source) {
 	if (!source) {
 		return;
+	}
+	if (const auto motion = FindTextMotion(this)) {
+		motion->markUserInput();
 	}
 	if (source
 		&& _mimeDataHook
