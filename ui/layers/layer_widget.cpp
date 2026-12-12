@@ -534,12 +534,23 @@ void LayerStackWidget::BackgroundWidget::paintEvent(QPaintEvent *e) {
 
 	p.setOpacity(bgOpacity);
 	auto overSpecialOpacity = (layerOpacity * specialLayerOpacity);
-	auto bg = myrtlrect(mainMenuRight, 0, width() - mainMenuRight, height());
+	const auto drawerR = (anim::ExpressiveEnabled() && mainMenuRight > 0)
+		? std::min(mainMenuRight, style::ConvertScale(28))
+		: 0;
+	const auto bgLeft = std::max(0, mainMenuRight - drawerR);
+	auto bg = myrtlrect(bgLeft, 0, width() - bgLeft, height());
 
 	if (_mainMenuCache.isNull() && mainMenuRight > 0) {
 		// All cache images are taken together with their shadows,
 		// so we paint shadow only when there is no cache.
-		Ui::Shadow::paint(p, myrtlrect(0, 0, mainMenuRight, height()), width(), st::boxRoundShadow, RectPart::Right);
+		if (anim::ExpressiveEnabled()) {
+			PaintCaelestiaLayerShadowDirect(
+				p,
+				myrtlrect(-drawerR, 0, mainMenuRight + drawerR, height()),
+				float64(drawerR));
+		} else {
+			Ui::Shadow::paint(p, myrtlrect(0, 0, mainMenuRight, height()), width(), st::boxRoundShadow, RectPart::Right);
+		}
 	}
 
 	if (_specialLayerCache.isNull() && !specialLayerBox.isEmpty()) {

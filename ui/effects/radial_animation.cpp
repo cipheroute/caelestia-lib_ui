@@ -25,15 +25,15 @@ constexpr auto kFullArcLength = arc::kFullLength;
 [[nodiscard]] float64 EvalM3EShapeRadius(int shapeIdx, float64 theta) {
 	switch (shapeIdx % 6) {
 	case 0: // Soft-burst (8 lobes)
-		return 0.78 + 0.22 * std::cos(8.0 * theta);
+		return 0.80 + 0.20 * std::cos(8.0 * theta);
 	case 1: // Cookie-6
-		return 0.84 + 0.16 * std::cos(6.0 * theta);
+		return 0.85 + 0.15 * std::cos(6.0 * theta);
 	case 2: // Clover-4
-		return 0.76 + 0.24 * std::cos(4.0 * theta);
-	case 3: // Rounded pentagon
-		return 0.86 + 0.14 * std::cos(5.0 * theta);
-	case 4: // Sunny-9
-		return 0.80 + 0.20 * std::cos(9.0 * theta);
+		return 0.78 + 0.22 * std::cos(4.0 * theta);
+	case 3: // Rounded 6-star
+		return 0.86 + 0.14 * std::cos(6.0 * theta + M_PI / 6.0);
+	case 4: // Sun-8
+		return 0.82 + 0.18 * std::cos(8.0 * theta + M_PI / 8.0);
 	default: // Squircle
 		return 0.90 + 0.10 * std::cos(4.0 * theta + M_PI_4);
 	}
@@ -127,11 +127,11 @@ void DrawMorphingLoadingIndicator(
 	p.setBrush(containerColor);
 	p.drawEllipse(QPointF(cx, cy), outerR, outerR);
 
-	constexpr auto kStepMs = 650.0;
+	constexpr auto kStepMs = 750.0;
 	const auto tMs = double(crl::now() % 600000);
 	const auto step = int(tMs / kStepMs);
 	const auto rawT = std::fmod(tMs, kStepMs) / kStepMs;
-	const auto morphT = std::clamp(anim::expressiveBounce(1.0, rawT), -0.12, 1.12);
+	const auto morphT = std::clamp(anim::sineInOut(1.0, rawT), 0.0, 1.0);
 	const auto shapeA = step % 6;
 	const auto shapeB = (step + 1) % 6;
 	const auto rotRad = ((tMs / 1000.0) * 52.0 + (step + morphT) * 60.0) * M_PI / 180.0;
