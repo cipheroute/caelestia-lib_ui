@@ -65,11 +65,14 @@ void VerticalLayoutReorder::start() {
 		eventsProducer->events(
 		) | rpl::on_next_done([=](not_null<QEvent*> e) {
 			switch (e->type()) {
-			case QEvent::MouseMove:
-				mouseMove(
-					widget,
-					static_cast<QMouseEvent*>(e.get())->globalPos());
-				break;
+			case QEvent::MouseMove: {
+				const auto me = static_cast<QMouseEvent*>(e.get());
+				if (_currentWidget && !(me->buttons() & Qt::LeftButton)) {
+					finishReordering();
+					break;
+				}
+				mouseMove(widget, me->globalPos());
+			} break;
 			case QEvent::MouseButtonPress:
 				mousePress(
 					widget,
@@ -78,6 +81,11 @@ void VerticalLayoutReorder::start() {
 				break;
 			case QEvent::MouseButtonRelease:
 				mouseRelease(static_cast<QMouseEvent*>(e.get())->button());
+				break;
+			case QEvent::UngrabMouse:
+				if (_currentWidget) {
+					finishReordering();
+				}
 				break;
 			}
 		}, [=] {

@@ -314,6 +314,7 @@ base::flat_map<const QWidget*, AncestorCacheEntry> sAncestorCache;
 	const auto myBottom = myTop + myHeight;
 
 	struct AdjCacheEntry {
+		uint64 gen = 0;
 		int myTop = 0;
 		int myWidth = 0;
 		int myHeight = 0;
@@ -337,7 +338,8 @@ base::flat_map<const QWidget*, AncestorCacheEntry> sAncestorCache;
 	auto cacheHit = false;
 	if (const auto it = sAdjCache.find(&widget); it != sAdjCache.end()) {
 		const auto &c = it->second;
-		if (c.myTop == myTop
+		if (c.gen == sAncestorCacheGen
+			&& c.myTop == myTop
 			&& c.myWidth == myWidth
 			&& c.myHeight == myHeight
 			&& c.scopeHeight == scopeH
@@ -398,6 +400,7 @@ base::flat_map<const QWidget*, AncestorCacheEntry> sAncestorCache;
 		collect(collect, scope);
 		const auto hadEntry = (sAdjCache.find(&widget) != sAdjCache.end());
 		sAdjCache[&widget] = AdjCacheEntry{
+			.gen = sAncestorCacheGen,
 			.myTop = myTop,
 			.myWidth = myWidth,
 			.myHeight = myHeight,
