@@ -368,14 +368,15 @@ base::flat_map<const QWidget*, AncestorCacheEntry> sAncestorCache;
 					|| childWidget->height() <= 0) {
 					continue;
 				}
-				if (const auto sibling = dynamic_cast<const AbstractButton*>(childWidget)) {
-					if (sibling->width() > minRowWidth
-						&& sibling->height() >= minRowHeight) {
-						const auto sibPos = sibling->mapTo(scope, QPoint(0, 0));
+				const auto isTransitionRow = childWidget->property("caelestia_transition_row").toBool();
+				if (isTransitionRow || dynamic_cast<const AbstractButton*>(childWidget)) {
+					if (childWidget->width() > minRowWidth
+						&& (isTransitionRow || childWidget->height() >= minRowHeight)) {
+						const auto sibPos = childWidget->mapTo(scope, QPoint(0, 0));
 						const auto sibLeft = sibPos.x();
 						const auto sibTop = sibPos.y();
-						const auto sibWidth = sibling->width();
-						const auto sibBottom = sibTop + sibling->height();
+						const auto sibWidth = childWidget->width();
+						const auto sibBottom = sibTop + childWidget->height();
 						if (std::abs(sibLeft - myLeft) <= alignToleranceX
 							&& std::abs(sibWidth - myWidth) <= alignToleranceW) {
 							if (std::abs(sibBottom - myTop) <= adjacentGap) {
@@ -493,17 +494,23 @@ void UpdateMorphAnimations(
 		return;
 	}
 	if (over != wasOver) {
+		const auto from = hoverAnim.animating()
+			? std::clamp(hoverAnim.value(wasOver ? 1. : 0.), 0., 1.)
+			: (wasOver ? 1. : 0.);
 		hoverAnim.start(
 			update,
-			over ? 0. : 1.,
+			from,
 			over ? 1. : 0.,
 			kExpressiveMorphDuration,
 			anim::transition(anim::expressiveSpatial));
 	}
 	if (down != wasDown) {
+		const auto from = pressAnim.animating()
+			? std::clamp(pressAnim.value(wasDown ? 1. : 0.), 0., 1.)
+			: (wasDown ? 1. : 0.);
 		pressAnim.start(
 			update,
-			down ? 0. : 1.,
+			from,
 			down ? 1. : 0.,
 			kExpressiveMorphDuration,
 			anim::transition(anim::expressiveSpatial));

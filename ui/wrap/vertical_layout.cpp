@@ -148,10 +148,11 @@ RpWidget *VerticalLayout::insertChild(
 			: kAlignCenter;
 		_rows.insert(
 			begin(_rows) + atPosition,
-			{ std::move(child), margin, 0, converted });
+			{ std::move(child), margin, 0, converted, {} });
 
+		rpl::lifetime rowLifetime;
 		if (converted != kAlignJustify) {
-			subscribeToWidth(weak, margin);
+			subscribeToWidth(weak, margin, rowLifetime);
 		}
 
 		weak->heightValue(
@@ -161,7 +162,14 @@ RpWidget *VerticalLayout::insertChild(
 			}
 		}, [=] {
 			removeChild(weak);
-		}, _rowsLifetime);
+		}, rowLifetime);
+
+		const auto it = ranges::find_if(_rows, [weak](const Row &row) {
+			return (row.widget == weak);
+		});
+		if (it != _rows.end()) {
+			it->lifetime = std::move(rowLifetime);
+		}
 
 		return weak;
 	}
@@ -170,7 +178,8 @@ RpWidget *VerticalLayout::insertChild(
 
 void VerticalLayout::subscribeToWidth(
 		not_null<RpWidget*> child,
-		const style::margins &margin) {
+		const style::margins &margin,
+		rpl::lifetime &lifetime) {
 	child->naturalWidthValue(
 	) | rpl::on_next([=](int naturalWidth) {
 		setNaturalWidth([&] {
@@ -201,7 +210,7 @@ void VerticalLayout::subscribeToWidth(
 				? std::min(naturalWidth, available)
 				: available);
 		}
-	}, _rowsLifetime);
+	}, lifetime);
 
 	const auto taken = std::exchange(_inResize, true);
 	child->widthValue(
@@ -209,7 +218,7 @@ void VerticalLayout::subscribeToWidth(
 		if (!_inResize) {
 			childWidthUpdated(child);
 		}
-	}, _rowsLifetime);
+	}, lifetime);
 	_inResize = taken;
 }
 
@@ -284,13 +293,55 @@ void VerticalLayout::removeChild(RpWidget *child) {
 		top += moveChildGetSkip(row, top, width, margins);
 	}
 	it->widget = nullptr;
+	auto lifetime = std::move(it->lifetime);
 	_rows.erase(it);
+	lifetime.destroy();
 
 	resize(width, top + margins.bottom());
 }
 
+object_ptr<RpWidget> VerticalLayout::detachRow(not_null<RpWidget*> child) {
+	Expects(!_inResize);
+
+	auto it = ranges::find_if(_rows, [child](const Row &row) {
+		return (row.widget == child);
+	});
+	if (it == _rows.end()) {
+		return { nullptr };
+	}
+
+	auto result = std::move(it->widget);
+	auto lifetime = std::move(it->lifetime);
+	_rows.erase(it);
+	lifetime.destroy();
+
+	if (width() > 0) {
+		resizeToWidth(width(), !externalWidthWasSet());
+	} else {
+		resize(0, 0);
+	}
+	setNaturalWidth([&] {
+		auto naturalWidth = -1;
+		for (const auto &row : _rows) {
+			if (row.align == kAlignJustify) {
+				return -1;
+			}
+			const auto natural = row.widget->naturalWidth();
+			if (natural < 0) {
+				return -1;
+			}
+			accumulate_max(
+				naturalWidth,
+				row.margin.left() + natural + row.margin.right());
+		}
+		return naturalWidth;
+	}());
+	return result;
+}
+
 void VerticalLayout::clear() {
 	for (auto &row : base::take(_rows)) {
+		row.lifetime.destroy();
 		delete row.widget.data();
 	}
 	resize(width(), 0);
@@ -298,6 +349,7 @@ void VerticalLayout::clear() {
 
 void VerticalLayout::detachRows() {
 	for (auto &row : base::take(_rows)) {
+		row.lifetime.destroy();
 		const auto widget = row.widget.release();
 		widget->hide();
 	}

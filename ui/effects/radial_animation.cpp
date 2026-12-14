@@ -84,7 +84,10 @@ void DrawWavyCircularProgress(
 	// Active wavy arc.
 	const auto wavelength = std::max(float64(style::ConvertScale(14)), 10.0);
 	const auto waves = std::max(4.0, std::round((2.0 * M_PI * baseR) / wavelength));
-	const auto phase = (double(crl::now() % 100000) / 1000.0) * 3.8;
+	static const auto kPhaseOrigin = crl::now();
+	const auto phase = std::fmod(
+		(float64(crl::now() - kPhaseOrigin) / 1000.0) * 3.8,
+		2.0 * M_PI);
 	const auto steps = std::clamp(int(std::ceil(absSweep * 24.0)), 16, 120);
 
 	QPainterPath path;
@@ -128,7 +131,9 @@ void DrawMorphingLoadingIndicator(
 	p.drawEllipse(QPointF(cx, cy), outerR, outerR);
 
 	constexpr auto kStepMs = 750.0;
-	const auto tMs = double(crl::now() % 600000);
+	constexpr auto kCycleMs = crl::time(90000);
+	const auto now = crl::now();
+	const auto tMs = float64(((now % kCycleMs) + kCycleMs) % kCycleMs);
 	const auto step = int(tMs / kStepMs);
 	const auto rawT = std::fmod(tMs, kStepMs) / kStepMs;
 	const auto morphT = std::clamp(anim::sineInOut(1.0, rawT), 0.0, 1.0);

@@ -230,7 +230,14 @@ void AbstractButton::setDisabled(bool disabled) {
 void AbstractButton::clearState() {
 	auto was = _state;
 	_state = StateFlag::None;
+	if (was & StateFlag::Over) {
+		Integration::Instance().unregisterLeaveSubscription(this);
+	}
 	onStateChanged(was, StateChangeSource::ByUser);
+	updateCursor();
+	if (was != StateFlag::None) {
+		update();
+	}
 }
 
 AccessibilityState AbstractButton::accessibilityState() const {

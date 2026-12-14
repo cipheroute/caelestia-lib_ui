@@ -81,6 +81,7 @@ public:
 
 	void clear();
 	void detachRows();
+	object_ptr<RpWidget> detachRow(not_null<RpWidget*> child);
 
 protected:
 	int resizeGetHeight(int newWidth) override;
@@ -99,6 +100,7 @@ private:
 		style::margins margin;
 		int32 verticalShift : 30 = 0;
 		int32 align : 2 = 0;
+		rpl::lifetime lifetime;
 	};
 
 	RpWidget *insertChild(
@@ -108,7 +110,8 @@ private:
 		style::align align);
 	void subscribeToWidth(
 		not_null<RpWidget*> child,
-		const style::margins &margin);
+		const style::margins &margin,
+		rpl::lifetime &lifetime);
 	void childWidthUpdated(RpWidget *child);
 	void childHeightUpdated(RpWidget *child);
 	void removeChild(RpWidget *child);
@@ -120,8 +123,6 @@ private:
 
 	std::vector<Row> _rows;
 	bool _inResize = false;
-
-	rpl::lifetime _rowsLifetime;
 
 };
 

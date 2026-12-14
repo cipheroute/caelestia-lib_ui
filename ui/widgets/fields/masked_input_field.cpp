@@ -28,6 +28,10 @@
 namespace Ui {
 namespace {
 
+[[nodiscard]] bool UseMaskedTextMotion() {
+	return anim::ExpressiveEnabled() && !anim::Disabled();
+}
+
 class InputStyle final : public QCommonStyle {
 public:
 	InputStyle() {
@@ -45,7 +49,7 @@ public:
 			PixelMetric metric,
 			const QStyleOption *option = nullptr,
 			const QWidget *widget = nullptr) const override {
-		if (metric == PM_TextCursorWidth && anim::ExpressiveEnabled()) {
+		if (metric == PM_TextCursorWidth && UseMaskedTextMotion()) {
 			return 0;
 		}
 		return QCommonStyle::pixelMetric(metric, option, widget);
@@ -83,29 +87,19 @@ public:
 	void setFocused(bool focused);
 	void setWindowActive(bool active);
 	void syncCaret(bool snap);
+	void onStateChanged(bool shown);
 	void onSelectionChanged();
 	void beforeKey(not_null<QKeyEvent*> e);
 	void afterKey(not_null<QKeyEvent*> e);
 	void paint();
 
 private:
-	struct InsertPulse {
-		QRectF rect;
-		crl::time startMs = 0;
-		float64 durationMs = 160.;
-		bool isPaste = false;
-	};
 	struct DeleteGhost {
 		QRectF rect;
 		QString text;
 		crl::time startMs = 0;
 		float64 durationMs = 175.;
 		bool isBulk = false;
-	};
-	struct SelectionPulse {
-		QRectF rect;
-		crl::time startMs = 0;
-		float64 durationMs = 220.;
 	};
 	struct PendingKey {
 		QString display;
@@ -119,6 +113,8 @@ private:
 
 	bool onTick(crl::time now);
 	void ensureAnimating();
+	[[nodiscard]] bool isCaretActive() const;
+	void refreshCaretAnimation(bool resetBlink);
 	[[nodiscard]] QRectF currentCaretRect() const;
 	[[nodiscard]] QRect caretDirtyRect() const;
 
@@ -133,16 +129,13 @@ private:
 	crl::time _lastTickMs = 0;
 	crl::time _caretMoveMs = 0;
 	crl::time _caretTapMs = 0;
-	int _lastSelStart = 0;
-	int _lastSelEnd = 0;
 	bool _caretValid = false;
 	bool _focused = false;
 	bool _windowActive = true;
 
 	PendingKey _pending;
-	std::vector<InsertPulse> _insertPulses;
 	std::vector<DeleteGhost> _deleteGhosts;
-	std::vector<SelectionPulse> _selectionPulses;
+	rpl::lifetime _lifetime;
 
 };
 
@@ -177,33 +170,82 @@ MaskedTextMotion::MaskedTextMotion(
 , _cursorRectFn(std::move(cursorRectFn))
 , _animation([=](crl::time now) { return onTick(now); }) {
 	syncCaret(true);
+	anim::Disables(
+	) | rpl::skip(1) | rpl::on_next([=](bool disabled) {
+		if (disabled || !UseMaskedTextMotion()) {
+			_deleteGhosts.clear();
+			_pending.valid = false;
+			_animation.stop();
+		} else {
+			syncCaret(true);
+			refreshCaretAnimation(true);
+		}
+		_field->update();
+	}, _lifetime);
+	_field->events(
+	) | rpl::on_next([=](not_null<QEvent*> e) {
+		if (e->type() == QEvent::Show) {
+			onStateChanged(true);
+		} else if (e->type() == QEvent::ReadOnlyChange) {
+			onStateChanged(false);
+		}
+	}, _lifetime);
 }
 
 MaskedTextMotion::~MaskedTextMotion() {
 	MaskedMotionMap().remove(_field.get());
 }
 
+bool MaskedTextMotion::isCaretActive() const {
+	return UseMaskedTextMotion()
+		&& _focused
+		&& _windowActive
+		&& _field->isVisible()
+		&& !_field->isReadOnly()
+		&& !_field->hasSelectedText();
+}
+
+void MaskedTextMotion::refreshCaretAnimation(bool resetBlink) {
+	if (!isCaretActive()) {
+		return;
+	}
+	if (resetBlink || !_animation.animating()) {
+		_caretMoveMs = crl::now();
+	}
+	ensureAnimating();
+}
+
 void MaskedTextMotion::setFocused(bool focused) {
 	if (_focused == focused) {
+		if (_focused) {
+			syncCaret(false);
+			refreshCaretAnimation(false);
+		}
 		return;
 	}
 	_focused = focused;
 	if (_focused) {
-		_caretMoveMs = crl::now();
 		syncCaret(true);
-		ensureAnimating();
+		refreshCaretAnimation(true);
+	} else if (_deleteGhosts.empty()) {
+		_animation.stop();
 	}
 	_field->update();
 }
 
 void MaskedTextMotion::setWindowActive(bool active) {
 	if (_windowActive == active) {
+		if (_windowActive && _focused) {
+			refreshCaretAnimation(false);
+		}
 		return;
 	}
 	_windowActive = active;
 	if (_windowActive && _focused) {
-		_caretMoveMs = crl::now();
-		ensureAnimating();
+		syncCaret(true);
+		refreshCaretAnimation(true);
+	} else if (_deleteGhosts.empty()) {
+		_animation.stop();
 	}
 	_field->update();
 }
@@ -227,18 +269,57 @@ QRect MaskedTextMotion::caretDirtyRect() const {
 }
 
 void MaskedTextMotion::syncCaret(bool snap) {
-	if (!anim::ExpressiveEnabled()) {
+	if (!UseMaskedTextMotion()) {
+		_animation.stop();
 		return;
 	}
 	const auto next = currentCaretRect();
 	if (!_caretValid || snap) {
+		const auto prevDirty = _caretValid ? caretDirtyRect() : QRect();
 		_caretCur = next;
 		_caretTarget = next;
 		_caretValid = true;
-	} else if (next != _caretTarget) {
-		_caretTarget = next;
-		_caretMoveMs = crl::now();
-		ensureAnimating();
+		if (isCaretActive()) {
+			refreshCaretAnimation(false);
+			if (!prevDirty.isEmpty()) {
+				_field->update(prevDirty);
+			}
+			_field->update(caretDirtyRect());
+		}
+	} else {
+		const auto moved = (next != _caretTarget);
+		if (moved) {
+			_caretTarget = next;
+			_caretMoveMs = crl::now();
+		}
+		if (isCaretActive()) {
+			const auto wasAnimating = _animation.animating();
+			refreshCaretAnimation(false);
+			if (moved || !wasAnimating) {
+				_field->update(caretDirtyRect());
+			}
+		}
+	}
+}
+
+void MaskedTextMotion::onStateChanged(bool shown) {
+	if (!UseMaskedTextMotion()) {
+		_deleteGhosts.clear();
+		_pending.valid = false;
+		_animation.stop();
+		return;
+	}
+	if (shown || !_field->isReadOnly()) {
+		syncCaret(true);
+	}
+	if (isCaretActive()) {
+		refreshCaretAnimation(true);
+		_field->update(caretDirtyRect());
+	} else {
+		if (_deleteGhosts.empty()) {
+			_animation.stop();
+		}
+		_field->update();
 	}
 }
 
@@ -250,40 +331,21 @@ void MaskedTextMotion::ensureAnimating() {
 }
 
 void MaskedTextMotion::onSelectionChanged() {
-	if (!anim::ExpressiveEnabled() || !_focused) {
+	if (!UseMaskedTextMotion() || !_focused) {
 		return;
 	}
-	const auto start = _field->selectionStart();
-	const auto end = start + _field->selectionLength();
-	const auto len = end - start;
-	const auto prevLen = _lastSelEnd - _lastSelStart;
-	if (len >= 4 && (start != _lastSelStart || end != _lastSelEnd) && (len - prevLen >= 4)) {
-		const auto disp = _field->displayText();
-		const auto sel = disp.mid(start, std::min(180, len));
-		const auto fm = QFontMetricsF(_field->font());
-		const auto w = std::max(float64(style::ConvertScale(8)), fm.horizontalAdvance(sel));
-		const auto cr = currentCaretRect();
-		const auto contents = QRectF(_field->contentsRect());
-		const auto cPos = _field->cursorPosition();
-		const auto rawX = (cPos >= end) ? (cr.x() - w) : cr.x();
-		const auto rect = QRectF(rawX, cr.y(), w, cr.height()).intersected(contents);
-		if (!rect.isEmpty()) {
-			if (_selectionPulses.size() >= 6) {
-				_selectionPulses.erase(_selectionPulses.begin());
-			}
-			_selectionPulses.push_back({ rect, crl::now(), 220. });
-			ensureAnimating();
-			_field->update();
-		}
-	}
-	_lastSelStart = start;
-	_lastSelEnd = end;
 	syncCaret(false);
+	if (isCaretActive()) {
+		refreshCaretAnimation(false);
+	} else if (_deleteGhosts.empty()) {
+		_animation.stop();
+		_field->update();
+	}
 }
 
 void MaskedTextMotion::beforeKey(not_null<QKeyEvent*> e) {
 	_pending.valid = false;
-	if (!anim::ExpressiveEnabled() || !_focused || _field->isReadOnly()) {
+	if (!UseMaskedTextMotion() || !_focused || _field->isReadOnly()) {
 		return;
 	}
 	_pending.display = _field->displayText();
@@ -300,14 +362,12 @@ void MaskedTextMotion::afterKey(not_null<QKeyEvent*> e) {
 		return;
 	}
 	_pending.valid = false;
-	if (!anim::ExpressiveEnabled() || !_focused) {
+	if (!UseMaskedTextMotion() || !_focused) {
 		return;
 	}
 	const auto now = crl::now();
 	const auto afterDisplay = _field->displayText();
 	const auto &beforeDisplay = _pending.display;
-	const auto afterCursor = _field->cursorPosition();
-	const auto afterCr = currentCaretRect();
 	const auto contents = QRectF(_field->contentsRect());
 	const auto fm = QFontMetricsF(_field->font());
 
@@ -357,63 +417,31 @@ void MaskedTextMotion::afterKey(not_null<QKeyEvent*> e) {
 				ensureAnimating();
 			}
 		}
-		if (addedLen > 0) {
-			const auto addedText = afterDisplay.mid(prefix, std::min(qsizetype(180), addedLen));
-			const auto w = std::max(float64(style::ConvertScale(6)), fm.horizontalAdvance(addedText));
-			const auto rawX = (afterCursor >= prefix + addedLen)
-				? (afterCr.x() - w)
-				: afterCr.x();
-			const auto rect = QRectF(rawX, afterCr.y(), w, afterCr.height()).intersected(contents);
-			if (!rect.isEmpty()) {
-				if (_insertPulses.size() >= 12) {
-					_insertPulses.erase(_insertPulses.begin());
-				}
-				const auto isPaste = (addedLen > 4);
-				_insertPulses.push_back({
-					rect,
-					now,
-					isPaste ? 260. : 160.,
-					isPaste,
-				});
-				if (!isPaste) {
-					_caretTapMs = now;
-				}
-				ensureAnimating();
-			}
+		if (addedLen > 0 && addedLen <= 4) {
+			_caretTapMs = now;
+			ensureAnimating();
 		}
 	}
 	syncCaret(false);
 }
 
 bool MaskedTextMotion::onTick(crl::time now) {
-	if (!anim::ExpressiveEnabled()) {
-		_insertPulses.clear();
+	if (!UseMaskedTextMotion()) {
 		_deleteGhosts.clear();
-		_selectionPulses.clear();
+		_pending.valid = false;
 		return false;
 	}
 	const auto dt = _lastTickMs ? std::clamp(float64(now - _lastTickMs), 1., 50.) : 16.;
 	_lastTickMs = now;
 
-	const auto prune = [now](auto &vec) {
-		vec.erase(
-			std::remove_if(vec.begin(), vec.end(), [now](const auto &item) {
-				return float64(now - item.startMs) >= item.durationMs;
-			}),
-			vec.end());
-	};
-	prune(_insertPulses);
-	prune(_deleteGhosts);
-	prune(_selectionPulses);
+	_deleteGhosts.erase(
+		std::remove_if(_deleteGhosts.begin(), _deleteGhosts.end(), [now](const auto &item) {
+			return float64(now - item.startMs) >= item.durationMs;
+		}),
+		_deleteGhosts.end());
 
-	const auto hasEffects = !_insertPulses.empty()
-		|| !_deleteGhosts.empty()
-		|| !_selectionPulses.empty();
-	const auto caretActive = _focused
-		&& _windowActive
-		&& _field->isVisible()
-		&& !_field->isReadOnly()
-		&& !_field->hasSelectedText();
+	const auto hasEffects = !_deleteGhosts.empty();
+	const auto caretActive = isCaretActive();
 
 	auto caretGliding = false;
 	if (_caretValid && caretActive) {
@@ -445,63 +473,20 @@ bool MaskedTextMotion::onTick(crl::time now) {
 }
 
 void MaskedTextMotion::paint() {
-	if (!anim::ExpressiveEnabled()) {
+	if (!UseMaskedTextMotion()) {
 		return;
 	}
 	const auto now = crl::now();
 	const auto accent = st::windowActiveTextFg->c;
 	const auto hasGhosts = !_deleteGhosts.empty();
-	const auto hasPulses = !_insertPulses.empty() || !_selectionPulses.empty();
-	const auto caretVisible = _caretValid
-		&& _focused
-		&& _windowActive
-		&& !_field->isReadOnly()
-		&& !_field->hasSelectedText();
-	if (!hasGhosts && !hasPulses && !caretVisible) {
+	const auto caretVisible = _caretValid && isCaretActive();
+	if (!hasGhosts && !caretVisible) {
 		return;
 	}
 
 	auto p = QPainter(_field.get());
 	p.setRenderHint(QPainter::Antialiasing, true);
 	p.setClipRect(_field->contentsRect());
-
-	for (const auto &pulse : _selectionPulses) {
-		const auto t = std::clamp(float64(now - pulse.startMs) / pulse.durationMs, 0., 1.);
-		const auto ease = anim::easeOutCubic(1., t);
-		const auto alpha = 0.18 * (1. - ease);
-		if (alpha <= 0.004) {
-			continue;
-		}
-		auto fill = accent;
-		fill.setAlphaF(alpha);
-		p.setPen(Qt::NoPen);
-		p.setBrush(fill);
-		const auto &r = pulse.rect;
-		const auto sweepW = r.width() * (0.25 + 0.75 * ease);
-		const auto pill = QRectF(r.x(), r.y() + 1., sweepW, std::max(2., r.height() - 2.));
-		const auto rad = std::min(float64(style::ConvertScale(6)), pill.height() / 2.);
-		p.drawRoundedRect(pill, rad, rad);
-	}
-
-	for (const auto &pulse : _insertPulses) {
-		const auto t = std::clamp(float64(now - pulse.startMs) / pulse.durationMs, 0., 1.);
-		const auto ease = anim::easeOutCubic(1., t);
-		const auto peak = pulse.isPaste ? 0.22 : 0.20;
-		const auto alpha = peak * (1. - ease);
-		if (alpha <= 0.004) {
-			continue;
-		}
-		auto fill = accent;
-		fill.setAlphaF(alpha);
-		p.setPen(Qt::NoPen);
-		p.setBrush(fill);
-		const auto &r = pulse.rect;
-		const auto pill = pulse.isPaste
-			? QRectF(r.x(), r.y() + 1., r.width() * (0.2 + 0.8 * ease), std::max(2., r.height() - 2.))
-			: r.adjusted(-style::ConvertScale(2) * ease, 0., style::ConvertScale(2) * ease, 0.);
-		const auto rad = std::min(float64(style::ConvertScale(5)), pill.height() / 2.);
-		p.drawRoundedRect(pill, rad, rad);
-	}
 
 	for (const auto &ghost : _deleteGhosts) {
 		const auto t = std::clamp(float64(now - ghost.startMs) / ghost.durationMs, 0., 1.);
@@ -513,14 +498,6 @@ void MaskedTextMotion::paint() {
 			continue;
 		}
 		const auto &rect = ghost.rect;
-		if (ghost.isBulk) {
-			auto wash = accent;
-			wash.setAlphaF(0.12 * (1. - ease));
-			p.setPen(Qt::NoPen);
-			p.setBrush(wash);
-			const auto rad = std::min(float64(style::ConvertScale(6)), rect.height() / 2.);
-			p.drawRoundedRect(rect.adjusted(-2., 1., 2., -1.), rad, rad);
-		}
 		const auto scale = ghost.isBulk ? (1.0 - 0.07 * ease) : (1.0 - 0.42 * ease);
 		const auto dx = ghost.isBulk ? 0. : (-float64(style::ConvertScale(2)) * ease);
 		const auto dy = ghost.isBulk
@@ -758,6 +735,7 @@ void MaskedInputField::paintEvent(QPaintEvent *e) {
 	}
 
 	paintAdditionalPlaceholder(p);
+	p.end();
 	QLineEdit::paintEvent(e);
 	if (const auto motion = FindMaskedTextMotion(this)) {
 		motion->paint();
@@ -797,6 +775,9 @@ void MaskedInputField::focusInEvent(QFocusEvent *e) {
 	_borderAnimationStart = (e->reason() == Qt::MouseFocusReason) ? mapFromGlobal(QCursor::pos()).x() : (width() / 2);
 	setFocused(true);
 	QLineEdit::focusInEvent(e);
+	if (const auto motion = FindMaskedTextMotion(this)) {
+		motion->setFocused(true);
+	}
 	focused();
 }
 
@@ -822,6 +803,9 @@ void MaskedInputField::resizeEvent(QResizeEvent *e) {
 	refreshPlaceholder(_placeholderFull.current());
 	_borderAnimationStart = width() / 2;
 	QLineEdit::resizeEvent(e);
+	if (const auto motion = FindMaskedTextMotion(this)) {
+		motion->syncCaret(true);
+	}
 }
 
 void MaskedInputField::refreshPlaceholder(const QString &text) {
