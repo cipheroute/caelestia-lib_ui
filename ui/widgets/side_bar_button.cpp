@@ -970,33 +970,74 @@ void SideBarButton::paintEvent(QPaintEvent *e) {
 		_textLayoutFirstLineWidth = textDimensions.lineWidths.empty()
 			? 0
 			: textDimensions.lineWidths.front();
+		_textLayoutMaxLineWidth = textDimensions.width;
 	}
 	if (_showText && !_text.isEmpty()) {
 		const auto lines = _textLayoutLines;
+		const auto fitScale = (_textLayoutMaxLineWidth > availableWidth && availableWidth > 0)
+			? std::clamp(
+				float64(availableWidth) / float64(_textLayoutMaxLineWidth),
+				0.78,
+				1.0)
+			: 1.0;
+		const auto applyTextScale = (fitScale < 0.999);
+		const auto scaledAvailable = applyTextScale
+			? std::max(1, int(std::floor(float64(availableWidth) / fitScale)))
+			: availableWidth;
+		const auto forceBreak = applyTextScale && (_textLayoutMaxLineWidth > scaledAvailable);
+		const auto drawAvail = forceBreak ? scaledAvailable : availableWidth;
+		const auto drawLeft = forceBreak
+			? int(std::round(width() / 2.0 - drawAvail / 2.0))
+			: textSkip;
+		p.save();
+		if (!pillRect.isEmpty()) {
+			const auto clipPad = style::ConvertScale(2);
+			const auto textClipRect = QRect(
+				pillRect.left() + clipPad,
+				0,
+				std::max(1, pillRect.width() - 2 * clipPad),
+				height());
+			p.setClipRect(
+				textClipRect,
+				p.hasClipping() ? Qt::IntersectClip : Qt::ReplaceClip);
+		}
+		if (applyTextScale) {
+			p.setRenderHint(QPainter::Antialiasing, true);
+			p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+			const auto cx = width() / 2.0;
+			const auto cy = _st.textTop + (lines * _st.style.font->height) / 2.0;
+			p.translate(cx, cy);
+			p.scale(fitScale, fitScale);
+			p.translate(-cx, -cy);
+		}
 		auto lockMaskRect = QRectF();
 		if (_lock.locked && _textLayoutFirstLineWidth > 0) {
 			const auto firstLineWidth = std::min(
 				_textLayoutFirstLineWidth,
-				availableWidth);
+				drawAvail);
 			const auto fillerWidth = std::min(
 				float64(_lock.fillerWidth),
 				float64(firstLineWidth));
 			const auto lockLeft = float64(
-				textSkip + std::max(0, availableWidth - firstLineWidth) / 2);
+				drawLeft + std::max(0, drawAvail - firstLineWidth) / 2);
 			const auto maskTop = float64(_st.textTop - 1);
 			const auto maskBottom = float64(_st.textTop + _st.style.font->height);
 			lockMaskRect = QRectF(
 				lockLeft - 1.,
 				maskTop,
 				fillerWidth + 1.,
-				std::max(0., maskBottom - maskTop)).intersected(QRectF(rect()));
+				std::max(0., maskBottom - maskTop));
 		}
 		const auto clipLockFiller = !lockMaskRect.isEmpty();
 		if (clipLockFiller) {
 			p.save();
 			auto textClip = QPainterPath();
 			textClip.setFillRule(Qt::OddEvenFill);
-			textClip.addRect(QRectF(rect()));
+			textClip.addRect(QRectF(
+				drawLeft - width(),
+				-height(),
+				width() * 3.,
+				height() * 3.));
 			textClip.addRect(lockMaskRect);
 			p.setClipPath(
 				textClip,
@@ -1008,15 +1049,34 @@ void SideBarButton::paintEvent(QPaintEvent *e) {
 			? anim::color(_st.textFg->c, st::windowFg->c, hoverVal)
 			: _st.textFg->c);
 		_text.draw(p, {
-			.position = { textSkip, _st.textTop },
-			.availableWidth = availableWidth,
+			.position = { drawLeft, _st.textTop },
+			.availableWidth = drawAvail,
 			.align = style::al_top,
 			.pausedEmoji = _paused && _paused(),
 			.elisionLines = lines,
+			.elisionBreakEverywhere = forceBreak,
 		});
 		if (clipLockFiller) {
 			p.restore();
 		}
+		if (_lock.locked && _textLayoutFirstLineWidth > 0) {
+			validateLockIconCache();
+
+			const auto &icon = _active ? _lock.iconCacheActive : _lock.iconCache;
+			const auto size = icon.size() / style::DevicePixelRatio();
+			const auto firstLineWidth = std::min(
+				_textLayoutFirstLineWidth,
+				drawAvail);
+			const auto lockLeft = float64(
+				drawLeft + std::max(0, drawAvail - firstLineWidth) / 2);
+			p.save();
+			p.translate(
+				lockLeft + std::max(0., (_lock.fillerWidth - size.width()) / 2.),
+				_st.textTop + (_st.style.font->height - size.height()) / 2.);
+			p.drawImage(0, 0, icon);
+			p.restore();
+		}
+		p.restore();
 	}
 
 	if (_iconCacheBadgeWidth) {
@@ -1045,35 +1105,19 @@ void SideBarButton::paintEvent(QPaintEvent *e) {
 			y + (_st.badgeHeight - _st.badgeStyle.font->height) / 2,
 			width());
 	}
-	if (_lock.locked) {
+	if (_lock.locked && !_showText) {
 		validateLockIconCache();
 
 		const auto &icon = _active ? _lock.iconCacheActive : _lock.iconCache;
 		const auto size = icon.size() / style::DevicePixelRatio();
-		if (_showText) {
-			if (_textLayoutFirstLineWidth > 0) {
-				const auto firstLineWidth = std::min(
-					_textLayoutFirstLineWidth,
-					availableWidth);
-				const auto lockLeft = float64(
-					textSkip + std::max(0, availableWidth - firstLineWidth) / 2);
-				p.save();
-				p.translate(
-					lockLeft + std::max(0., (_lock.fillerWidth - size.width()) / 2.),
-					_st.textTop + (_st.style.font->height - size.height()) / 2.);
-				p.drawImage(0, 0, icon);
-				p.restore();
-			}
-		} else {
-			const auto &folder = computeIcon();
-			const auto shift = st::sideBarButtonLockCornerShift;
-			p.save();
-			p.translate(
-				iconLeft() + folder.width() - shift - size.width() / 2,
-				iconTop() + folder.height() - shift - size.height() / 2);
-			p.drawImage(0, 0, icon);
-			p.restore();
-		}
+		const auto &folder = computeIcon();
+		const auto shift = st::sideBarButtonLockCornerShift;
+		p.save();
+		p.translate(
+			iconLeft() + folder.width() - shift - size.width() / 2,
+			iconTop() + folder.height() - shift - size.height() / 2);
+		p.drawImage(0, 0, icon);
+		p.restore();
 	}
 	if (applyScale) {
 		p.restore();

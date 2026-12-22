@@ -235,6 +235,17 @@ bool RpWidgetWrap::handleEvent(QEvent *event) {
 	}
 	switch (event->type()) {
 	case QEvent::Show:
+		if (streams->windowActive.has_consumers()) {
+			if (!allAreObserved) {
+				that = rpWidget();
+			}
+			streams->windowActive.fire_copy(
+				QApplication::activeWindow() == rpWidget()->window());
+			if (!that) {
+				return true;
+			}
+		}
+		[[fallthrough]];
 	case QEvent::Hide:
 		if (rpWidget()->isWindow() && streams->shown.has_consumers()) {
 			if (!allAreObserved) {
@@ -247,6 +258,7 @@ bool RpWidgetWrap::handleEvent(QEvent *event) {
 		}
 		break;
 
+	case QEvent::ParentChange:
 	case QEvent::WindowActivate:
 	case QEvent::WindowDeactivate:
 		if (streams->windowActive.has_consumers()) {

@@ -184,7 +184,7 @@ MaskedTextMotion::MaskedTextMotion(
 	}, _lifetime);
 	_field->events(
 	) | rpl::on_next([=](not_null<QEvent*> e) {
-		if (e->type() == QEvent::Show) {
+		if (e->type() == QEvent::Show || e->type() == QEvent::ParentChange) {
 			onStateChanged(true);
 		} else if (e->type() == QEvent::ReadOnlyChange) {
 			onStateChanged(false);
@@ -216,6 +216,9 @@ void MaskedTextMotion::refreshCaretAnimation(bool resetBlink) {
 }
 
 void MaskedTextMotion::setFocused(bool focused) {
+	if (focused) {
+		_windowActive = _field->window() && _field->window()->isActiveWindow();
+	}
 	if (_focused == focused) {
 		if (_focused) {
 			syncCaret(false);
@@ -308,6 +311,9 @@ void MaskedTextMotion::onStateChanged(bool shown) {
 		_pending.valid = false;
 		_animation.stop();
 		return;
+	}
+	if (shown) {
+		_windowActive = _field->window() && _field->window()->isActiveWindow();
 	}
 	if (shown || !_field->isReadOnly()) {
 		syncCaret(true);

@@ -72,6 +72,7 @@ private:
 	mutable int _textLayoutWidth = -1;
 	mutable int _textLayoutLines = 1;
 	mutable int _textLayoutFirstLineWidth = 0;
+	mutable int _textLayoutMaxLineWidth = 0;
 	bool _active = false;
 	bool _badgeMuted = false;
 	bool _showIcon = true;

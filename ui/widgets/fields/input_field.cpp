@@ -244,6 +244,9 @@ void InputTextMotion::refreshCaretAnimation(bool resetBlink) {
 }
 
 void InputTextMotion::setFocused(bool focused) {
+	if (focused) {
+		_windowActive = _field->window() && _field->window()->isActiveWindow();
+	}
 	if (_focused == focused) {
 		if (_focused) {
 			syncCaret(false);
@@ -343,6 +346,9 @@ void InputTextMotion::onStateChanged(bool shown) {
 		_pendingDelete.fragments.clear();
 		_animation.stop();
 		return;
+	}
+	if (shown) {
+		_windowActive = _field->window() && _field->window()->isActiveWindow();
 	}
 	if (shown || !_inner->isReadOnly()) {
 		syncCaret(true);
@@ -2270,9 +2276,12 @@ protected:
 	bool event(QEvent *e) override {
 		const auto result = QTextEdit::event(e);
 		if (e->type() == QEvent::Show
+			|| e->type() == QEvent::ParentChange
 			|| e->type() == QEvent::ReadOnlyChange) {
 			if (const auto motion = FindTextMotion(outer())) {
-				motion->onStateChanged(e->type() == QEvent::Show);
+				motion->onStateChanged(
+					e->type() == QEvent::Show
+					|| e->type() == QEvent::ParentChange);
 			}
 		}
 		return result;
@@ -3637,31 +3646,91 @@ void InputField::paintFlatSurrounding(
 				p.fillRect(clip, outerBg);
 			}
 			const auto hasHorizontalPad = (_st.textMargins.left() >= style::ConvertScale(8));
-			const auto fill = anim::color(
-				st::boxBg->c,
-				st::windowBgOver->c,
-				0.52 + 0.24 * focusedDegree);
+			const auto fill = matchesWindowBg
+				? anim::color(
+					st::boxBg->c,
+					st::windowBgOver->c,
+					0.52 + 0.24 * focusedDegree)
+				: anim::color(
+					_st.textBg->c,
+					_st.borderFgActive->c,
+					0.06 + 0.06 * focusedDegree);
 			PainterHighQualityEnabler hq(p);
 			if (hasBorderStyle && hasHorizontalPad) {
-				const auto inset = float64(style::ConvertScaleExact(1.0));
-				const auto boxRect = QRectF(0, 0, width(), height()).marginsRemoved(
-					QMarginsF(inset, inset, inset, inset));
-				const auto r = std::min(
-					float64(style::ConvertScale(12)),
-					boxRect.height() / 2.0);
-				const auto restStroke = anim::with_alpha(_st.borderFg->c, 0.32);
-				const auto focusStroke = anim::color(
-					restStroke,
-					_st.borderFgActive->c,
-					focusedDegree);
-				const auto finalStroke = (errorDegree > 0.0)
-					? anim::color(focusStroke, _st.borderFgError->c, errorDegree)
-					: focusStroke;
-				const auto strokeW = float64(style::ConvertScaleExact(
-					1.0 + 0.6 * std::max(focusedDegree, errorDegree)));
-				p.setPen(QPen(finalStroke, strokeW));
-				p.setBrush(fill);
-				p.drawRoundedRect(boxRect, r, r);
+				const auto isComposerPill = (_st.placeholderScale == 0.);
+				if (isComposerPill) {
+					const auto padX = float64(style::ConvertScaleExact(1.5));
+					const auto padTop = float64(style::ConvertScaleExact(1.0));
+					const auto padBottom = float64(style::ConvertScaleExact(3.0));
+					const auto boxRect = QRectF(0, 0, width(), height()).marginsRemoved(
+						QMarginsF(padX, padTop, padX, padBottom));
+					const auto r = std::min(
+						float64(style::ConvertScale(20)),
+						boxRect.height() / 2.0);
+					const auto shadowScale = (outerBg.lightnessF() < 0.5) ? 1.0 : 0.45;
+					p.setPen(Qt::NoPen);
+					for (int layer = 3; layer >= 1; --layer) {
+						const auto spread = float64(style::ConvertScaleExact(0.5 * layer));
+						const auto dy = float64(style::ConvertScaleExact(0.65 * layer));
+						const auto sr = boxRect.adjusted(
+							-spread,
+							dy - spread * 0.4,
+							spread,
+							dy + spread * 0.6);
+						const auto alpha = (layer == 1 ? 0.14 : (layer == 2 ? 0.08 : 0.04)) * shadowScale;
+						p.setBrush(QColor(0, 0, 0, int(std::round(255.0 * alpha))));
+						const auto shadowR = std::min(
+							r + spread * 0.5,
+							std::min(sr.width(), sr.height()) / 2.0);
+						p.drawRoundedRect(sr, shadowR, shadowR);
+					}
+					const auto pillFill = matchesWindowBg
+						? anim::color(
+							st::boxBg->c,
+							st::windowBgOver->c,
+							0.78 + 0.18 * focusedDegree)
+						: anim::color(
+							_st.textBg->c,
+							st::windowFg->c,
+							0.06 + 0.03 * focusedDegree);
+					p.setPen(Qt::NoPen);
+					p.setBrush(pillFill);
+					p.drawRoundedRect(boxRect, r, r);
+
+					const auto baseRim = anim::with_alpha(
+						st::windowFg->c,
+						0.055 + 0.035 * focusedDegree);
+					const auto finalRim = (errorDegree > 0.01)
+						? anim::color(baseRim, _st.borderFgError->c, errorDegree)
+						: baseRim;
+					const auto rimW = float64(style::ConvertScaleExact(1.0 + 0.5 * errorDegree));
+					p.setBrush(Qt::NoBrush);
+					p.setPen(QPen(finalRim, rimW));
+					p.drawRoundedRect(
+						boxRect.adjusted(0.5, 0.5, -0.5, -0.5),
+						std::max(0.0, r - 0.5),
+						std::max(0.0, r - 0.5));
+				} else {
+					const auto inset = float64(style::ConvertScaleExact(1.0));
+					const auto boxRect = QRectF(0, 0, width(), height()).marginsRemoved(
+						QMarginsF(inset, inset, inset, inset));
+					const auto r = std::min(
+						float64(style::ConvertScale(12)),
+						boxRect.height() / 2.0);
+					const auto restStroke = anim::with_alpha(_st.borderFg->c, 0.32);
+					const auto focusStroke = anim::color(
+						restStroke,
+						_st.borderFgActive->c,
+						focusedDegree);
+					const auto finalStroke = (errorDegree > 0.0)
+						? anim::color(focusStroke, _st.borderFgError->c, errorDegree)
+						: focusStroke;
+					const auto strokeW = float64(style::ConvertScaleExact(
+						1.0 + 0.6 * std::max(focusedDegree, errorDegree)));
+					p.setPen(QPen(finalStroke, strokeW));
+					p.setBrush(fill);
+					p.drawRoundedRect(boxRect, r, r);
+				}
 			} else {
 				if (hasBorderStyle) {
 					const auto lineH = float64(style::ConvertScaleExact(1.0));
@@ -5001,6 +5070,20 @@ QMargins InputField::placeholderPaintMargins() const {
 }
 
 float64 InputField::nonScaledPlaceholderBaseline() const {
+	if (_st.placeholderFont == _st.style.font) {
+		const auto block = _inner->document()->begin();
+		if (const auto layout = block.isValid() ? block.layout() : nullptr;
+			layout && layout->lineCount() > 0) {
+			const auto line = layout->lineAt(0);
+			if (line.isValid()) {
+				return _inner->y()
+					+ _inner->document()->documentMargin()
+					+ line.y()
+					+ line.ascent()
+					+ _st.placeholderMargins.top();
+			}
+		}
+	}
 	return placeholderPaintMargins().top()
 		+ QTextEditLineAscent(_st.placeholderFont, BlockLineHeight(_st));
 }
