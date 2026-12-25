@@ -70,7 +70,7 @@ void PaintCaelestiaLayerShadowDirect(
 	p.restore();
 }
 
-void PaintCaelestiaLayerShadow(Painter &p, const QRect &layerBox) {
+void PaintCaelestiaLayerShadow(QPainter &p, const QRect &layerBox) {
 	if (layerBox.isEmpty()) {
 		return;
 	}
@@ -495,7 +495,7 @@ void LayerStackWidget::BackgroundWidget::setLayerBoxes(const QRect &specialLayer
 }
 
 void LayerStackWidget::BackgroundWidget::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	_inPaintEvent = true;
 	auto guard = gsl::finally([this] {
@@ -608,10 +608,20 @@ void LayerStackWidget::BackgroundWidget::paintEvent(QPaintEvent *e) {
 			p.translate(center.x(), center.y() + yShift);
 			p.scale(scale, scale);
 			p.translate(-center.x(), -center.y());
-			p.drawPixmapLeft(cacheLeft, cacheTop, width(), _specialLayerCache);
+			Ui::DrawPixmapLeft(
+				p,
+				cacheLeft,
+				cacheTop,
+				width(),
+				_specialLayerCache);
 			p.restore();
 		} else {
-			p.drawPixmapLeft(cacheLeft, cacheTop, width(), _specialLayerCache);
+			Ui::DrawPixmapLeft(
+				p,
+				cacheLeft,
+				cacheTop,
+				width(),
+				_specialLayerCache);
 		}
 	}
 	if (!layerBox.isEmpty()) {
@@ -632,6 +642,7 @@ void LayerStackWidget::BackgroundWidget::paintEvent(QPaintEvent *e) {
 		const auto hasRoundedGrab =
 			(_layerCache.size() == layerBox.size() * style::DevicePixelRatio());
 		p.setOpacity(layerOpacity);
+		const auto &extend = st::boxRoundShadow.extend;
 		if (expressive && _a_layerShown.animating()) {
 			const auto scale = _layerShown
 				? (0.91 + 0.09 * layerProgress)
@@ -646,19 +657,24 @@ void LayerStackWidget::BackgroundWidget::paintEvent(QPaintEvent *e) {
 			p.translate(-center.x(), -center.y());
 			if (hasRoundedGrab) {
 				PaintCaelestiaLayerShadow(p, layerBox);
-				p.drawPixmapLeft(layerBox.topLeft(), width(), _layerCache);
+				Ui::DrawPixmapLeft(p, layerBox.topLeft(), width(), _layerCache);
 			} else {
-				p.drawPixmapLeft(
-					layerBox.topLeft() - QPoint(st::boxRoundShadow.extend.left(), st::boxRoundShadow.extend.top()),
+				Ui::DrawPixmapLeft(
+					p,
+					layerBox.topLeft() - QPoint(extend.left(), extend.top()),
 					width(),
 					_layerCache);
 			}
 			p.restore();
 		} else if (hasRoundedGrab) {
 			PaintCaelestiaLayerShadow(p, layerBox);
-			p.drawPixmapLeft(layerBox.topLeft(), width(), _layerCache);
+			Ui::DrawPixmapLeft(p, layerBox.topLeft(), width(), _layerCache);
 		} else {
-			p.drawPixmapLeft(layerBox.topLeft() - QPoint(st::boxRoundShadow.extend.left(), st::boxRoundShadow.extend.top()), width(), _layerCache);
+			Ui::DrawPixmapLeft(
+				p,
+				layerBox.topLeft() - QPoint(extend.left(), extend.top()),
+				width(),
+				_layerCache);
 		}
 	}
 	if (!_mainMenuCache.isNull() && mainMenuRight > 0) {
@@ -666,7 +682,12 @@ void LayerStackWidget::BackgroundWidget::paintEvent(QPaintEvent *e) {
 		auto shownWidth = mainMenuRight + st::boxRoundShadow.extend.right();
 		auto sourceWidth = shownWidth * style::DevicePixelRatio();
 		auto sourceRect = style::rtlrect(_mainMenuCache.width() - sourceWidth, 0, sourceWidth, _mainMenuCache.height(), _mainMenuCache.width());
-		p.drawPixmapLeft(0, 0, shownWidth, height(), width(), _mainMenuCache, sourceRect);
+		Ui::DrawPixmapLeft(
+			p,
+			QRect(0, 0, shownWidth, height()),
+			width(),
+			_mainMenuCache,
+			sourceRect);
 	}
 	if (!_repaintIssued && !_a_shown.animating()) {
 		_repaintIssued = true;

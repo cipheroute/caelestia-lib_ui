@@ -41,9 +41,6 @@ void ClearNeedSwitchToId();
 
 [[nodiscard]] int GetSizeNormal();
 [[nodiscard]] int GetSizeLarge();
-#ifdef Q_OS_MACOS
-[[nodiscard]] int GetSizeTouchbar();
-#endif
 
 class One {
 	struct CreationTag {
@@ -158,6 +155,9 @@ const QPixmap &SinglePixmap(EmojiPtr emoji, int fontHeight);
 void Draw(QPainter &p, EmojiPtr emoji, int size, int x, int y);
 void SetSystemEmoji(bool enabled);
 [[nodiscard]] bool SystemEmojiEnabled();
+
+[[nodiscard]] Fn<QImage()> SourceSpriteLoader(int index);
+[[nodiscard]] QRect SourceSpriteRect(EmojiPtr emoji);
 
 class UniversalImages {
 public:

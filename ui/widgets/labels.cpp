@@ -195,11 +195,11 @@ void LabelSimple::setText(const QString &value, bool *outTextChanged) {
 }
 
 void LabelSimple::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	p.setFont(_st.font);
 	p.setPen(_st.textFg);
-	p.drawTextLeft(0, 0, width(), _text, _textWidth);
+	Ui::DrawTextLeft(p, 0, 0, width(), _text, _textWidth);
 }
 
 FlatLabel::FlatLabel(
@@ -1087,7 +1087,7 @@ void FlatLabel::paintEvent(QPaintEvent *e) {
 		return;
 	}
 
-	Painter p(this);
+	auto p = QPainter(this);
 	p.setOpacity(_opacity);
 	std::optional<QColor> peerAccent;
 	for (auto *w = static_cast<const QWidget*>(this); w; w = w->parentWidget()) {
@@ -1116,7 +1116,6 @@ void FlatLabel::paintEvent(QPaintEvent *e) {
 		customPalette->linkFg = ownedLink->color();
 		activePalette = &*customPalette;
 	}
-	p.setTextPalette(*activePalette);
 	const auto textWidth = _textWidth
 		? _textWidth
 		: (width() - _st.margin.left() - _st.margin.right());

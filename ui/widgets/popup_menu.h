@@ -6,16 +6,19 @@
 //
 #pragma once
 
-#include "styles/style_widgets.h"
-#include "ui/widgets/menu/menu.h"
+#include "base/object_ptr.h"
+#include "base/unique_qptr.h"
 #include "ui/effects/animations.h"
 #include "ui/effects/panel_animation.h"
+#include "ui/widgets/menu/menu_action.h"
 #include "ui/widgets/shadow.h"
 #include "ui/round_rect.h"
 #include "ui/rp_widget.h"
 #include "ui/ui_touch_forward.h"
-#include "base/object_ptr.h"
-#include "base/unique_qptr.h"
+
+#include "styles/style_widgets.h"
+
+class QMenu;
 
 namespace style {
 struct MenuSeparator;
@@ -51,9 +54,7 @@ public:
 	QAccessible::Role accessibilityRole() override {
 		return QAccessible::Role::PopupMenu;
 	}
-	Qt::FocusPolicy accessibilityFocusPolicy() override {
-		return Qt::ClickFocus;
-	}
+	Qt::FocusPolicy accessibilityFocusPolicy() override;
 	RpWidget *accessibilityParent() const override;
 
 	[[nodiscard]] const style::PopupMenu &st() const {
@@ -66,35 +67,40 @@ public:
 		return _animatePhase.value();
 	}
 
-	not_null<QAction*> addAction(base::unique_qptr<Menu::ItemBase> widget);
-	not_null<QAction*> addAction(
+	not_null<Menu::ItemBase*> addAction(
+		base::unique_qptr<Menu::ItemBase> widget);
+	not_null<Menu::Action*> addAction(
 		const QString &text,
 		Fn<void()> callback,
 		const style::icon *icon = nullptr,
 		const style::icon *iconOver = nullptr);
-	not_null<QAction*> addAction(
+	not_null<Menu::Action*> addAction(
 		const QString &text,
 		std::unique_ptr<PopupMenu> submenu,
 		const style::icon *icon = nullptr,
 		const style::icon *iconOver = nullptr);
-	not_null<QAction*> addSeparator(
+	not_null<Menu::ItemBase*> addSeparator(
 		const style::MenuSeparator *st = nullptr);
-	not_null<QAction*> insertAction(
+	not_null<Menu::ItemBase*> insertAction(
 		int position,
 		base::unique_qptr<Menu::ItemBase> widget);
 	void removeAction(int position);
+	base::unique_qptr<Menu::ItemBase> takeAction(int position);
 	void clearActions();
 
-	[[nodiscard]] const std::vector<not_null<QAction*>> &actions() const;
+	[[nodiscard]] auto items() const
+		-> const std::vector<base::unique_qptr<Menu::ItemBase>> &;
 	[[nodiscard]] not_null<PopupMenu*> ensureSubmenu(
-		not_null<QAction*> action,
+		not_null<Menu::ItemBase*> action,
 		const style::PopupMenu &st);
-	void removeSubmenu(not_null<QAction*> action);
+	void removeSubmenu(not_null<Menu::ItemBase*> action);
+	bool showSubmenuFromKeyboard(not_null<Menu::ItemBase*> item);
 	void checkSubmenuShow();
 	bool empty() const;
 
 	void deleteOnHide(bool del);
 	void popup(const QPoint &p);
+	void popup(const QPoint &p, Menu::TriggeredSource source);
 	[[nodiscard]] static QPoint ConstrainToParentScreen(
 		not_null<PopupMenu*> menu,
 		QPoint globalPos);
@@ -204,13 +210,15 @@ private:
 	}
 	void handleMouseRelease(QPoint globalPosition);
 
+	not_null<PopupMenu*> attachSubmenu(
+		not_null<Menu::ItemBase*> item,
+		base::unique_qptr<PopupMenu> submenu);
 	bool popupSubmenuFromAction(const Menu::CallbackData &data);
 	void popupSubmenu(
-		not_null<QAction*> action,
+		not_null<Menu::ItemBase*> action,
 		not_null<PopupMenu*> submenu,
 		int actionTop,
 		TriggeredSource source);
-	[[nodiscard]] QAction *activeSubmenuAction() const;
 	[[nodiscard]] not_null<SubmenuAim*> submenuAim();
 	[[nodiscard]] bool insideSubmenuAim(QPoint position) const;
 	void watchMouseMoves();
@@ -219,7 +227,8 @@ private:
 	bool prepareGeometryFor(
 		const QPoint &p,
 		PopupMenu *parent,
-		QWidget *parentActionWidget);
+		QWidget *parentActionWidget,
+		TriggeredSource source);
 	void showPrepared(TriggeredSource source);
 	void updateRoundingOverlay();
 
@@ -232,10 +241,11 @@ private:
 	object_ptr<RpWidget> _roundingOverlay = { nullptr };
 
 	base::flat_map<
-		not_null<QAction*>,
+		not_null<Menu::ItemBase*>,
 		base::unique_qptr<PopupMenu>> _submenus;
 
 	PopupMenu *_parent = nullptr;
+	QPointer<Menu::ItemBase> _owningAction;
 
 	QRect _inner;
 	QMargins _padding;

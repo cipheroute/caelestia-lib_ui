@@ -130,6 +130,24 @@ rpl::producer<not_null<QScreen*>> RpWidgetWrap::screenValue() const {
 	return stream.events_starting_with(rpWidget()->screen());
 }
 
+rpl::producer<qreal> RpWidgetWrap::dpiValue() const {
+	return screenValue() | rpl::map([](not_null<QScreen*> screen) {
+		return rpl::single(
+			screen->logicalDotsPerInch()
+		) | rpl::then(
+			base::qt_signal_producer(
+				screen.get(),
+				&QScreen::logicalDotsPerInchChanged
+			)
+		);
+	}) | rpl::flatten_latest() | rpl::distinct_until_changed();
+}
+
+rpl::producer<qreal> RpWidgetWrap::dprValue() const {
+	auto &stream = eventStreams().dpr;
+	return stream.events_starting_with(rpWidget()->devicePixelRatioF());
+}
+
 rpl::producer<bool> RpWidgetWrap::windowActiveValue() const {
 	auto &stream = eventStreams().windowActive;
 	return stream.events_starting_with(
@@ -303,6 +321,19 @@ bool RpWidgetWrap::handleEvent(QEvent *event) {
 		}
 	} break;
 
+	case QEvent::DevicePixelRatioChange: {
+		if (streams->dpr.has_consumers()) {
+			const auto dpr = rpWidget()->devicePixelRatioF();
+			if (!allAreObserved) {
+				that = rpWidget();
+			}
+			streams->dpr.fire_copy(dpr);
+			if (!that) {
+				return true;
+			}
+		}
+	} break;
+
 	case QEvent::Paint:
 		if (streams->paint.has_consumers()) {
 			if (!allAreObserved) {
@@ -363,6 +394,9 @@ void AccessibilityState::writeTo(QAccessible::State &state) {
 	state.readOnly = readOnly ? 1 : 0;
 	state.selectable = selectable ? 1 : 0;
 	state.selected = selected ? 1 : 0;
+	state.collapsed |= collapsed;
+	state.expandable |= expandable;
+	state.expanded |= expanded;
 }
 
 RpWidget::RpWidget(QWidget *parent)
@@ -449,6 +483,14 @@ QAccessible::Role RpWidget::accessibilityChildSubItemRole() const {
 }
 
 QString RpWidget::accessibilityChildSubItemName(int row, int column) const {
+	return QString();
+}
+
+QString RpWidget::accessibilityChildSubItemDescription(int row, int column) const {
+	return QString();
+}
+
+QString RpWidget::accessibilityChildSubItemIdentifier(int row, int column) const {
 	return QString();
 }
 
@@ -557,7 +599,37 @@ QString RpWidget::accessibilityValue() const {
 }
 
 void RpWidget::accessibilityValueChanged() {
+	// A string value routes to the textual Value pattern change, which is
+	// the one a screen reader announces and reads the value back from.
 	QAccessibleValueChangeEvent event(this, accessibilityValue());
+	QAccessible::updateAccessibility(&event);
+	if constexpr (::Platform::IsWindows()) {
+		// The UIA bridge raises only one property per event, by the type of
+		// the value: the textual one above for a string, the numeric
+		// RangeValue one for a number, read off the value interface. A
+		// control with a range supports RangeValue, so it must raise that
+		// change as well. AT-SPI and Cocoa ignore the payload and notify
+		// once per event from the interface, so there the first event
+		// already covers the range and a second would only repeat it.
+		if (const auto range = accessibilityValueRange()) {
+			QAccessibleValueChangeEvent numeric(this, QVariant(range->current));
+			QAccessible::updateAccessibility(&numeric);
+		}
+	}
+}
+
+std::optional<AccessibilityValueRange> RpWidget::accessibilityValueRange() const {
+	return std::nullopt;
+}
+
+void RpWidget::accessibilitySetValue(double value) {
+}
+
+void RpWidget::accessibilityAnnounce(const QString &message, bool assertive) {
+	QAccessibleAnnouncementEvent event(this, message);
+	if (assertive) {
+		event.setPoliteness(QAccessible::AnnouncementPoliteness::Assertive);
+	}
 	QAccessible::updateAccessibility(&event);
 }
 

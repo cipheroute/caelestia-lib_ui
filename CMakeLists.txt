@@ -129,6 +129,7 @@ PRIVATE
     ui/paint/blobs_linear.h
     ui/platform/linux/ui_font_settings_linux.cpp
     ui/platform/linux/ui_font_settings_linux.h
+    ui/platform/linux/ui_refresh_ticker_linux.cpp
     ui/platform/linux/ui_window_linux.cpp
     ui/platform/linux/ui_window_linux.h
     ui/platform/linux/ui_window_title_linux.cpp
@@ -141,6 +142,7 @@ PRIVATE
     ui/platform/mac/ui_window_title_mac.mm
     ui/platform/mac/ui_utility_mac.h
     ui/platform/mac/ui_utility_mac.mm
+    ui/platform/win/ui_refresh_ticker_win.cpp
     ui/platform/win/ui_window_shadow_win.cpp
     ui/platform/win/ui_window_shadow_win.h
     ui/platform/win/ui_window_title_win.cpp
@@ -198,6 +200,8 @@ PRIVATE
     ui/text/text_html_tags.cpp
     ui/text/text_html_tags.h
     ui/text/text_isolated_emoji.h
+    ui/text/text_quote.cpp
+    ui/text/text_quote.h
     ui/text/text_renderer.cpp
     ui/text/text_renderer.h
     ui/text/text_shaper.h
@@ -233,6 +237,7 @@ PRIVATE
     ui/widgets/fields/contents_change.cpp
     ui/widgets/fields/custom_field_object.cpp
     ui/widgets/fields/custom_field_object.h
+    ui/widgets/fields/formatting_across_blocks.cpp
     ui/widgets/fields/input_field.cpp
     ui/widgets/fields/input_field.h
     ui/widgets/fields/input_method_commit.cpp
@@ -254,7 +259,6 @@ PRIVATE
     ui/widgets/menu/menu_add_action_callback.h
     ui/widgets/menu/menu_add_action_callback_factory.cpp
     ui/widgets/menu/menu_add_action_callback_factory.h
-    ui/widgets/menu/menu_common.cpp
     ui/widgets/menu/menu_common.h
     ui/widgets/menu/menu_item_base.cpp
     ui/widgets/menu/menu_item_base.h
@@ -329,6 +333,7 @@ PRIVATE
     ui/integration.h
     ui/main_queue_processor.cpp
     ui/main_queue_processor.h
+    ui/painter.cpp
     ui/painter.h
     ui/ph.cpp
     ui/ph.h
@@ -341,6 +346,8 @@ PRIVATE
     ui/rp_widget.h
     ui/screen_reader_mode.cpp
     ui/screen_reader_mode.h
+    ui/ui_frame_requester.cpp
+    ui/ui_frame_requester.h
     ui/ui_rpl_filter.h
     ui/ui_touch_forward.cpp
     ui/ui_touch_forward.h

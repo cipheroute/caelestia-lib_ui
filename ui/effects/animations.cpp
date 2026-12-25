@@ -7,7 +7,9 @@
 #include "ui/effects/animations.h"
 
 #include "base/invoke_queued.h"
+#include "ui/platform/ui_platform_utility.h"
 #include "ui/ui_utility.h"
+
 #include "styles/style_basic.h"
 
 #include <QtCore/QPointer>
@@ -29,6 +31,10 @@ namespace Animations {
 namespace {
 
 constexpr auto kIgnoreUpdatesTimeout = crl::time(4);
+constexpr auto kIgnoreRefreshedUpdatesTimeout = crl::time(20);
+constexpr auto kRefreshTimeout = crl::time(40);
+constexpr auto kStartingDuration = crl::time(32);
+constexpr auto kStartingMaxStep = crl::time(20);
 
 [[nodiscard]] crl::time AnimationTickMs() {
 	static crl::time sCachedTick = 0;
@@ -86,6 +92,15 @@ void Basic::restart() {
 	Ensures(_started >= 0);
 }
 
+void Basic::skipBusyTime(crl::time lastUpdateTime, crl::time now) {
+	if (_started > lastUpdateTime) {
+		_started = std::max(_started, now - AnimationTickMs());
+	} else if (lastUpdateTime - _started < kStartingDuration) {
+		const auto step = now - lastUpdateTime;
+		_started += std::max(step - kStartingMaxStep, crl::time(0));
+	}
+}
+
 void Basic::markStarted() {
 	Expects(_started < 0);
 
@@ -100,14 +115,20 @@ void Basic::markStopped() {
 	_started = -1;
 }
 
-Manager::Manager() {
+Manager::Manager()
+: _refreshTicker(Platform::CreateRefreshTicker([=](crl::time now) {
+	refreshed(now);
+})) {
 	Expects(ManagerInstance == nullptr);
 
 	ManagerInstance = this;
 
 	crl::on_main_update_requests(
 	) | rpl::filter([=] {
-		return (_lastUpdateTime + kIgnoreUpdatesTimeout < crl::now());
+		const auto timeout = _refreshTicking
+			? kIgnoreRefreshedUpdatesTimeout
+			: kIgnoreUpdatesTimeout;
+		return (_lastUpdateTime + timeout < crl::now());
 	}) | rpl::on_next([=] {
 		update();
 	}, _lifetime);
@@ -152,10 +173,18 @@ void Manager::stop(not_null<Basic*> animation) {
 }
 
 void Manager::update() {
+	update(crl::now());
+}
+
+void Manager::refreshed(crl::time now) {
+	const auto late = (crl::now() - now > AnimationTickMs());
+	update(late ? crl::now() : std::max(now, _lastUpdateTime));
+}
+
+void Manager::update(crl::time now) {
 	if (_active.empty() || _updating || _scheduled) {
 		return;
 	}
-	const auto now = crl::now();
 	if (_forceImmediateUpdate) {
 		_forceImmediateUpdate = false;
 	}
@@ -164,7 +193,10 @@ void Manager::update() {
 	_updating = true;
 	const auto guard = gsl::finally([&] { _updating = false; });
 
-	_lastUpdateTime = now;
+	const auto lastUpdateTime = std::exchange(_lastUpdateTime, now);
+	for (const auto &element : _active) {
+		element.get()->skipBusyTime(lastUpdateTime, now);
+	}
 	const auto isFinished = [&](const ActiveBasicPointer &element) {
 		return !element.call(now);
 	};
@@ -209,9 +241,15 @@ void Manager::schedule() {
 		if (_active.empty()) {
 			return;
 		}
+		_refreshTicking = !_forceImmediateUpdate
+			&& _refreshTicker
+			&& _refreshTicker->working();
 		if (_forceImmediateUpdate) {
 			_forceImmediateUpdate = false;
 			updateQueued();
+		} else if (_refreshTicking) {
+			_refreshTicker->request();
+			_timerId = startTimer(kRefreshTimeout, Qt::PreciseTimer);
 		} else {
 			const auto next = _lastUpdateTime + AnimationTickMs();
 			const auto now = crl::now();
