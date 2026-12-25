@@ -36,19 +36,19 @@ void AbstractCheckView::setChecked(bool checked, anim::type animated) {
 			_updateCallback();
 		}
 	} else if (changed) {
-		const auto expressive = anim::ExpressiveEnabled();
-		const auto duration = (expressive
-				&& dynamic_cast<const ToggleView*>(this))
-			? 350
+		const auto motion = anim::ExpressiveMotionEnabled();
+		const auto isToggle = (dynamic_cast<const ToggleView*>(this) != nullptr);
+		const auto duration = isToggle
+			? (motion ? 350 : std::max(_duration, 200))
 			: _duration;
 		_toggleAnimation.start(
 			[=] { if (_updateCallback) _updateCallback(); },
 			_checked ? 0. : 1.,
 			_checked ? 1. : 0.,
 			duration,
-			expressive
+			motion
 				? anim::transition(anim::expressiveSpatial)
-				: anim::linear);
+				: anim::sineInOut);
 	}
 	checkedChangedHook(animated);
 	if (changed) {
@@ -124,15 +124,18 @@ void ToggleView::paint(QPainter &p, int left, int top, int outerWidth) {
 		p.setBrush(trackColor);
 		p.drawRoundedRect(trackRect, trackRadius, trackRadius);
 
-		// Elastic M3E thumb: stretches mid-flip and uses spring position.
-		const auto motion = 4. * clamped * (1. - clamped);
+		// Elastic M3E thumb when spring motion is enabled; clean glide otherwise.
+		const auto springMotion = anim::ExpressiveMotionEnabled();
+		const auto motion = springMotion ? (4. * clamped * (1. - clamped)) : 0.;
 		const auto thumbH = trackH * (0.68 + 0.10 * clamped);
 		const auto thumbW = std::min(
 			trackW - style::ConvertScale(4),
 			thumbH * (1.0 + 0.28 * motion));
 		const auto padX = (trackH - thumbH) / 2.;
 		const auto travel = std::max(0., trackW - thumbW - 2. * padX);
-		const auto springPos = std::clamp(toggled, -0.06, 1.06);
+		const auto springPos = springMotion
+			? std::clamp(toggled, -0.06, 1.06)
+			: clamped;
 		const auto thumbLeft = std::clamp(
 			trackLeft + padX + travel * springPos,
 			trackLeft + style::ConvertScale(2),

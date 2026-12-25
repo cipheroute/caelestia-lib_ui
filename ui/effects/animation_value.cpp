@@ -19,7 +19,7 @@ namespace {
 
 rpl::variable<bool> AnimationsDisabled = false;
 int SlowMultiplierMinusOne/* = 0*/;
-std::atomic<bool> ExpressiveMotionEnabled = true;
+std::atomic<bool> ExpressiveMotionEnabledFlag = true;
 
 [[nodiscard]] float64 EvalCubicBezier(
 		float64 x1,
@@ -223,7 +223,7 @@ float64 expressiveSpatial(const float64 &delta, const float64 &dt) {
 	Expects(!std::isnan(delta));
 	Expects(!std::isnan(dt));
 
-	if (!ExpressiveEnabled()) {
+	if (!ExpressiveMotionEnabled()) {
 		return sineInOut(delta, dt);
 	}
 	// M3 Expressive Default/Fast Spatial spring: crisp with ~4% organic overshoot.
@@ -237,7 +237,7 @@ float64 expressiveEffects(const float64 &delta, const float64 &dt) {
 	Expects(!std::isnan(delta));
 	Expects(!std::isnan(dt));
 
-	if (!ExpressiveEnabled()) {
+	if (!ExpressiveMotionEnabled()) {
 		return easeOutCubic(delta, dt);
 	}
 	const auto result = delta * EvalCubicBezier(0.31, 0.94, 0.34, 1.0, dt);
@@ -250,7 +250,7 @@ float64 emphasizedDecelerate(const float64 &delta, const float64 &dt) {
 	Expects(!std::isnan(delta));
 	Expects(!std::isnan(dt));
 
-	if (!ExpressiveEnabled()) {
+	if (!ExpressiveMotionEnabled()) {
 		return easeOutCubic(delta, dt);
 	}
 	const auto result = delta * EvalCubicBezier(0.05, 0.70, 0.10, 1.0, dt);
@@ -263,7 +263,7 @@ float64 expressiveBounce(const float64 &delta, const float64 &dt) {
 	Expects(!std::isnan(delta));
 	Expects(!std::isnan(dt));
 
-	if (!ExpressiveEnabled()) {
+	if (!ExpressiveMotionEnabled()) {
 		return sineInOut(delta, dt);
 	}
 	// M3 Expressive playful spring: ~11% overshoot for hero/logo/active pills.
@@ -273,12 +273,20 @@ float64 expressiveBounce(const float64 &delta, const float64 &dt) {
 	return result;
 }
 
+void SetExpressiveMotionEnabled(bool enabled) {
+	ExpressiveMotionEnabledFlag.store(enabled, std::memory_order_relaxed);
+}
+
+bool ExpressiveMotionEnabled() {
+	return ExpressiveMotionEnabledFlag.load(std::memory_order_relaxed);
+}
+
 void SetExpressiveEnabled(bool enabled) {
-	ExpressiveMotionEnabled.store(enabled, std::memory_order_relaxed);
+	SetExpressiveMotionEnabled(enabled);
 }
 
 bool ExpressiveEnabled() {
-	return ExpressiveMotionEnabled.load(std::memory_order_relaxed);
+	return true;
 }
 
 rpl::producer<bool> Disables() {

@@ -64,6 +64,7 @@ struct ActiveTags {
 	int marked = 0;
 	int ivMath = 0;
 	std::vector<QString> links;
+	std::vector<QString> customEmojis;
 };
 
 struct OpenAnchor {
@@ -1066,6 +1067,19 @@ void AppendEscaped(QString &result, QStringView text, bool preserveNewlines) {
 	return href;
 }
 
+[[nodiscard]] QString ValidatedCustomEmojiTag(
+		const std::vector<HtmlAttribute> &attributes) {
+	const auto value = AttributeValue(attributes, u"emoji-id"_q);
+	if (!value) {
+		return QString();
+	}
+	auto ok = false;
+	const auto id = value->trimmed().toULongLong(&ok);
+	return (ok && id > 0)
+		? Ui::InputField::CustomEmojiLink(QString::number(id))
+		: QString();
+}
+
 [[nodiscard]] QString NormalizeNewlines(QString text) {
 	text.replace(u"\r\n"_q, u"\n"_q);
 	text.replace('\r', '\n');
@@ -1100,6 +1114,14 @@ void AppendEscaped(QString &result, QStringView text, bool preserveNewlines) {
 		tags.push_back(Ui::InputField::kTagBlockquote);
 	}
 	for (auto i = active.links.crbegin(); i != active.links.crend(); ++i) {
+		if (!i->isEmpty()) {
+			tags.push_back(QStringView(*i));
+			break;
+		}
+	}
+	for (auto i = active.customEmojis.crbegin()
+		; i != active.customEmojis.crend()
+		; ++i) {
 		if (!i->isEmpty()) {
 			tags.push_back(QStringView(*i));
 			break;
@@ -1881,6 +1903,17 @@ void ProcessTag(
 				state.richFormatting);
 			state.active.links.push_back(href);
 			state.openAnchors.push_back({ href });
+		}
+		return;
+	}
+	if (name == u"tg-emoji"_q && !selfClosing) {
+		if (closing) {
+			if (!state.active.customEmojis.empty()) {
+				state.active.customEmojis.pop_back();
+			}
+		} else {
+			state.active.customEmojis.push_back(
+				ValidatedCustomEmojiTag(attributes));
 		}
 		return;
 	}

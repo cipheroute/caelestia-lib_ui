@@ -862,7 +862,9 @@ void TrimFullCoverageTags(TextWithTags &parsed) {
 	auto wholeSpan = std::vector<QString>();
 	for (const auto &part : parts) {
 		// Quote over whole text was selected, not added by source.
-		if ((part == kTagBlockquote) || (part == kTagBlockquoteCollapsed)) {
+		if ((part == kTagBlockquote)
+			|| (part == kTagBlockquoteCollapsed)
+			|| InputField::IsCustomEmojiLink(part)) {
 			continue;
 		} else if (coversFull(part)) {
 			wholeSpan.push_back(part);

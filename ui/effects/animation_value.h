@@ -49,6 +49,8 @@ float64 expressiveBounce(const float64 &delta, const float64 &dt);     // cubic-
 
 void SetExpressiveEnabled(bool enabled);
 [[nodiscard]] bool ExpressiveEnabled();
+void SetExpressiveMotionEnabled(bool enabled);
+[[nodiscard]] bool ExpressiveMotionEnabled();
 
 inline transition bumpy(float64 bump) {
 	auto dt0 = (bump - sqrt(bump * (bump - 1.)));
